@@ -175,7 +175,7 @@ func (r *OpenAIRuntime) Request(ctx context.Context, ag Agent, config modelconfi
 	}
 	msg, usage, err := r.collectStream(client, ctx, config, msgRaw, r.buildTools(ag), result)
 	if err != nil {
-		if errors.Is(err, ErrInterrupted) && partialContent != "" {
+		if errors.Is(err, ErrInterrupted) && (partialContent != "" || reasoning != "") {
 			// 用户中断：保留已产出的部分输出为一条 assistant message（不保存未完成的 tool_calls，避免产生非法会话）
 			sess.AddMessage(session.NewAssistantMessage(partialContent, &reasoning, []session.LLMToolCall{}))
 		}

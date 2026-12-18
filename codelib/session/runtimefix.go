@@ -67,7 +67,7 @@ func HoldAssistantMessage(content *LLMMessageContent) openai.ChatCompletionMessa
 	}
 	res := openai.AssistantMessage(text)
 	if content.Reasoning != nil {
-		res.SetExtraFields(
+		res.OfAssistant.SetExtraFields(
 			map[string]any{
 				"reasoning":         *content.Reasoning,
 				"reasoning_content": *content.Reasoning,
