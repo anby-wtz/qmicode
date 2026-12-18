@@ -74,14 +74,16 @@ func HoldAssistantMessage(content *LLMMessageContent) openai.ChatCompletionMessa
 			}, // 兼容两个字段
 		)
 	}
-	params := make([]openai.ChatCompletionMessageToolCallParam, len(content.ToolCalls))
-	for i, toolCall := range content.ToolCalls {
-		params[i] = openai.ChatCompletionMessageToolCallParam{
-			ID:       toolCall.ID,
-			Type:     "function",
-			Function: openai.ChatCompletionMessageToolCallFunctionParam{Name: toolCall.Funtion.Name, Arguments: toolCall.Funtion.Arguments},
+	if len(content.ToolCalls) > 0 {
+		params := make([]openai.ChatCompletionMessageToolCallParam, len(content.ToolCalls))
+		for i, toolCall := range content.ToolCalls {
+			params[i] = openai.ChatCompletionMessageToolCallParam{
+				ID:       toolCall.ID,
+				Type:     "function",
+				Function: openai.ChatCompletionMessageToolCallFunctionParam{Name: toolCall.Funtion.Name, Arguments: toolCall.Funtion.Arguments},
+			}
 		}
+		res.OfAssistant.ToolCalls = params
 	}
-	res.OfAssistant.ToolCalls = params
 	return res
 }
