@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"qmicode-go/codelib"
 	"qmicode-go/codelib/modelconfig"
@@ -49,11 +50,18 @@ type OpenAIRuntime struct{}
 // 检查接口实现
 var _ AgentRuntime = (*OpenAIRuntime)(nil)
 
+// streamHTTPClient 是所有流式请求共用的 HTTP 客户端（http.Client 并发安全）。
+// 挂上 sseFilterTransport：滤掉 SSE 注释与无 data 的事件块，避免 openai-go v1
+// 的解码器对空 data 做 json.Unmarshal 报 "unexpected end of JSON input"。
+// 不设置 Timeout：流式回答可能持续很久，与 http.DefaultClient 行为保持一致。
+var streamHTTPClient = &http.Client{Transport: sseFilterTransport{}}
+
 func newClient(config modelconfig.ModelConfig) openai.Client {
 	return openai.NewClient(
 		option.WithBaseURL(config.BaseURL),
 		option.WithAPIKey(config.ApiKey),
 		option.WithHeader("User-Agent", fmt.Sprintf("QmiCode/%s (+%s)", codelib.Version, codelib.Github)),
+		option.WithHTTPClient(streamHTTPClient),
 	)
 }
 
