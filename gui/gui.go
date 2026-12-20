@@ -1,75 +1,101 @@
-// Package gui implements the minimal native desktop frontend. All widget and
-// window state is owned by the Fyne UI goroutine; the controller runs serially
-// on background workers.
+// Package gui 实现基于 GTK3 的桌面前端。
+// 所有 GTK 控件只在 GTK 主线程上访问；controller 在后台 worker 上串行运行，
+// 后台结果通过 glib.IdleAdd 回到主线程。
 package gui
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"qmicode-go/app/config"
 	"qmicode-go/codelib/agent"
 	"qmicode-go/gui/controller"
 
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/app"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/driver/desktop"
-	"fyne.io/fyne/v2/theme"
-	"fyne.io/fyne/v2/widget"
+	"github.com/gotk3/gotk3/gdk"
+	"github.com/gotk3/gotk3/glib"
+	"github.com/gotk3/gotk3/gtk"
+	"github.com/gotk3/gotk3/pango"
 )
 
+type navLabels struct {
+	title *gtk.Label
+}
+
 type desktopUI struct {
-	app            fyne.App
-	window         fyne.Window
-	settingsWindow fyne.Window
+	window         *gtk.Window
+	settingsWindow *gtk.Window
 	controller     *controller.Controller
 	cancel         context.CancelFunc
 	busy           bool
 	closing        bool
 	guiSettings    guiSettings
 
-	info              *widget.Label
-	status            *widget.Label
-	input             *widget.Entry
-	send              *widget.Button
-	stop              *widget.Button
-	save              *widget.Button
-	newSession        *widget.Button
-	retry             *widget.Button
-	agentButton       *widget.Button
-	modelButton       *widget.Button
-	loadSessionButton *widget.Button
-	safetyButton      *widget.Button
-	appearanceButton  *widget.Button
-	autoScroll        *widget.Check
-	history           *fyne.Container
-	scroll            *container.Scroll
+	// 侧栏
+	sidebar          *gtk.Box
+	agentButton      *gtk.Button
+	modelButton      *gtk.Button
+	safetyButton     *gtk.Button
+	appearanceButton *gtk.Button
+	agentValue       *gtk.Label
+	modelValue       *gtk.Label
+	sessionValue     *gtk.Label
+	safetyValue      *gtk.Label
+	sessionList      *gtk.Box
+	sessionRows      map[string]*gtk.Button
+	sessionRowText   map[string]string
+	navButtons       []*gtk.Button
+	navTitles        map[*gtk.Button]*gtk.Label
 
-	confirmation    *fyne.Container
-	confirmText     *widget.Label
-	confirmTitle    *widget.Label
-	allowToolButton *widget.Button
-	denyToolButton  *widget.Button
+	// 顶部会话标题
+	sessionTitle *gtk.Label
+	status       *gtk.Label
+	retry        *gtk.Button
+
+	// 右下角的上下文占用标签
+	contextUsage *gtk.Label
+
+	// 输入区
+	buffer      *gtk.TextBuffer
+	input       *gtk.TextView
+	inputScroll *gtk.ScrolledWindow
+	placeholder *gtk.Label
+	send        *gtk.Button
+	stop        *gtk.Button
+	save        *gtk.Button
+	newSession  *gtk.Button
+	autoScroll  *gtk.CheckButton
+
+	// 对话区
+	history *gtk.Box
+	scroll  *gtk.ScrolledWindow
+
+	// scrollFollowPending 表示已请求贴底但布局尚未完成，需要在
+	// adjustment 变化后补一次滚动，详见 followOutput。
+	scrollFollowPending bool
+
+	// 工具确认
+	confirmation    *gtk.Box
+	confirmTitle    *gtk.Label
+	confirmText     *gtk.Label
+	allowToolButton *gtk.Button
+	denyToolButton  *gtk.Button
 	pending         *pendingTool
 	response        *responseView
 
-	// statusSource keeps the untranslated status so a language switch can
-	// re-render the current status instead of guessing a readiness message.
+	// statusSource 保留未翻译的原始状态，语言切换时按新语言重绘。
 	statusSource statusSource
 
-	// historyPendingRedraw is set when a language switch happened while a turn
-	// was streaming; the history is rebuilt once the turn settles instead of
-	// discarding the live response view.
+	// historyPendingRedraw 在本轮流式输出中发生语言切换时置位，
+	// 等本轮结束再重建历史，避免丢弃正在刷新的回答视图。
 	historyPendingRedraw bool
+
+	// 当前主题的 CSS provider，切换主题时替换。
+	cssProvider *gtk.CssProvider
 }
 
-// statusSource records where the status line came from. localized marks text
-// that lower layers already rendered (controller callbacks), which must go
-// through the message rules rather than the string table.
 type statusSource struct {
 	text      string
 	args      []any
@@ -82,25 +108,24 @@ type pendingTool struct {
 	reply   chan bool
 }
 
-// setStatus shows a translatable status and remembers its source so a language
-// switch can re-render it.
+// setStatus 显示可翻译的状态，并记住来源以便语言切换后重绘。
 func (g *desktopUI) setStatus(format string, args ...any) {
 	g.statusSource = statusSource{text: format, args: args, set: true}
 	g.status.SetText(g.trf(format, args...))
 }
 
-// setLocalizedStatus shows a status that lower layers already rendered.
+// setLocalizedStatus 显示下层已经渲染好的状态。
 func (g *desktopUI) setLocalizedStatus(status string) {
 	g.statusSource = statusSource{text: status, localized: true, set: true}
 	g.status.SetText(g.localizeMessage(status))
 }
 
-// redrawStatus re-renders the last status in the current language.
+// redrawStatus 用当前语言重绘最后一次状态。
 func (g *desktopUI) redrawStatus() {
 	source := g.statusSource
 	switch {
 	case !source.set:
-		g.status.SetText(g.tr("初始化中"))
+		g.status.SetText("")
 	case source.localized:
 		g.status.SetText(g.localizeMessage(source.text))
 	default:
@@ -108,104 +133,444 @@ func (g *desktopUI) redrawStatus() {
 	}
 }
 
-// Start must be called from main, so Fyne can own the platform event loop.
+// uiThread 在 GTK 主线程上执行 f。
+func uiThread(f func()) {
+	glib.IdleAdd(f)
+}
+
+// uiThreadWait 在 GTK 主线程上执行 f 并等待完成。
+func uiThreadWait(f func()) {
+	done := make(chan struct{})
+	glib.IdleAdd(func() {
+		defer close(done)
+		f()
+	})
+	<-done
+}
+
+// Start 必须由 main 调用，GTK 需要拥有平台主循环。
 func Start() {
-	a := app.NewWithID("io.qmitek.qmicode")
+	gtk.Init(nil)
+
 	settings, err := loadGUISettings()
 	if err != nil {
-		fyne.LogError("加载 GUI 字体设置失败，使用默认设置", err)
+		fmt.Fprintln(os.Stderr, "加载 GUI 设置失败，使用默认设置:", err)
 	}
-	appearance, err := buildAppearanceTheme(settings)
-	if err != nil {
-		fyne.LogError("加载自定义 GUI 字体失败，使用默认字体", err)
-		settings.FontFamily = ""
-		appearance, _ = buildAppearanceTheme(settings)
-	}
-	a.Settings().SetTheme(appearance)
+	settings = normalizeGUISettings(settings)
 
-	g := &desktopUI{
-		app:         a,
-		window:      a.NewWindow("QmiCode"),
-		guiSettings: settings,
-	}
+	g := &desktopUI{guiSettings: settings}
 	g.build()
-	g.window.Resize(fyne.NewSize(1000, 760))
-	g.window.SetCloseIntercept(g.requestClose)
-	g.window.Canvas().AddShortcut(&desktop.CustomShortcut{
-		KeyName: fyne.KeyReturn, Modifier: fyne.KeyModifierControl,
-	}, func(fyne.Shortcut) { g.sendMessage() })
-	g.window.Canvas().AddShortcut(&desktop.CustomShortcut{
-		KeyName: fyne.KeyS, Modifier: fyne.KeyModifierControl,
-	}, func(fyne.Shortcut) { g.saveSession() })
+	if err := g.applyAppearance(); err != nil {
+		fmt.Fprintln(os.Stderr, "应用 GUI 外观失败，使用默认外观:", err)
+		settings.FontFamily = ""
+		g.guiSettings = settings
+		_ = g.applyAppearance()
+	}
 	g.initialize()
-	g.window.ShowAndRun()
+	gtk.Main()
+}
+
+// navButton 创建侧栏条目：左图标区文字 + 右当前值。
+func (g *desktopUI) navButton(label string, onClick func()) (*gtk.Button, *gtk.Label) {
+	button, err := gtk.ButtonNew()
+	mustOK(err)
+	box, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	mustOK(err)
+	title, err := gtk.LabelNew(label)
+	mustOK(err)
+	title.SetXAlign(0)
+	value, err := gtk.LabelNew("")
+	mustOK(err)
+	value.SetXAlign(1)
+	value.SetEllipsize(pango.ELLIPSIZE_END)
+	styleClass(title, "dsh-nav-label")
+	styleClass(value, "dsh-nav-value")
+	box.PackStart(title, false, false, 0)
+	box.PackEnd(value, true, true, 0)
+	button.Add(box)
+	styleClass(button, "dsh-nav")
+	button.Connect("clicked", func() { onClick() })
+	if g.navTitles == nil {
+		g.navTitles = make(map[*gtk.Button]*gtk.Label)
+	}
+	g.navTitles[button] = title
+	return button, value
 }
 
 func (g *desktopUI) build() {
-	g.info = widget.NewLabel(g.tr("Agent · —    模型 · —    用量 · 0 tokens"))
-	g.info.SizeName = theme.SizeNameCaptionText
-	g.status = widget.NewLabel(g.tr("初始化中"))
-	g.status.Alignment = fyne.TextAlignTrailing
-	g.history = container.NewVBox()
-	g.scroll = container.NewVScroll(g.history)
-	g.autoScroll = widget.NewCheck(g.tr("自动滚动"), nil)
-	g.autoScroll.SetChecked(true)
+	window, err := gtk.WindowNew(gtk.WINDOW_TOPLEVEL)
+	mustOK(err)
+	window.SetTitle(g.tr("QmiCode"))
+	window.SetDefaultSize(1100, 780)
+	window.Connect("delete-event", func(*gtk.Window, *gdk.Event) bool {
+		g.requestClose()
+		return true
+	})
+	window.Connect("key-press-event", g.onKeyPress)
+	g.window = window
 
-	g.input = widget.NewMultiLineEntry()
-	g.input.SetPlaceHolder(g.tr("输入消息…"))
-	g.input.Wrapping = fyne.TextWrapWord
-	g.input.SetMinRowsVisible(3)
-	g.send = widget.NewButtonWithIcon(g.tr("发送"), theme.MailSendIcon(), g.sendMessage)
-	g.send.Importance = widget.HighImportance
-	g.stop = widget.NewButtonWithIcon(g.tr("停止"), theme.MediaStopIcon(), g.stopTask)
-	g.save = widget.NewButtonWithIcon(g.tr("保存"), theme.DocumentSaveIcon(), g.saveSession)
-	g.newSession = widget.NewButtonWithIcon(g.tr("新会话"), theme.ContentAddIcon(), g.newConversation)
-	g.retry = widget.NewButtonWithIcon(g.tr("重试加载"), theme.ViewRefreshIcon(), g.initialize)
-	g.retry.Hide()
-	g.agentButton = widget.NewButton(g.tr("Agent"), g.chooseAgent)
-	g.modelButton = widget.NewButton(g.tr("模型"), g.chooseModel)
-	g.loadSessionButton = widget.NewButton(g.tr("会话"), g.chooseSession)
-	g.safetyButton = widget.NewButton(g.tr("安全"), g.openSafetySettings)
-	g.appearanceButton = widget.NewButton(g.tr("外观"), g.openSettings)
+	// ---- 侧栏 ----
+	sidebar, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 4)
+	mustOK(err)
+	sidebar.SetSizeRequest(268, -1)
+	styleClass(sidebar, "dsh-sidebar")
+	g.sidebar = sidebar
 
-	g.confirmText = widget.NewLabel("")
-	g.confirmText.Wrapping = fyne.TextWrapWord
-	confirmScroll := container.NewVScroll(g.confirmText)
-	confirmScroll.SetMinSize(fyne.NewSize(0, 130))
-	g.allowToolButton = widget.NewButton(g.tr("允许本次执行"), func() { g.answerTool(true) })
-	g.allowToolButton.Importance = widget.HighImportance
-	g.denyToolButton = widget.NewButton(g.tr("拒绝本次执行"), func() { g.answerTool(false) })
-	g.confirmTitle = widget.NewLabelWithStyle(g.tr("工具调用确认"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	g.confirmation = container.NewVBox(
-		widget.NewSeparator(),
-		g.confirmTitle,
-		confirmScroll,
-		container.NewHBox(g.allowToolButton, g.denyToolButton),
-	)
-	g.confirmation.Hide()
+	brand, err := gtk.LabelNew(g.tr("QmiCode"))
+	mustOK(err)
+	brand.SetXAlign(0)
+	styleClass(brand, "dsh-brand")
+	brandMargin, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	brandMargin.SetBorderWidth(14)
+	brandMargin.PackStart(brand, true, true, 0)
+	sidebar.PackStart(brandMargin, false, false, 0)
 
-	settingsRow := container.NewGridWithColumns(5,
-		g.agentButton,
-		g.modelButton,
-		g.loadSessionButton,
-		g.safetyButton,
-		g.appearanceButton,
-	)
-	actionsRow := container.NewBorder(
-		nil,
-		nil,
-		g.autoScroll,
-		container.NewHBox(g.newSession, g.save, g.stop, g.send),
-		nil,
-	)
-	footer := container.NewVBox(
-		settingsRow,
-		actionsRow,
-		widget.NewSeparator(),
-		container.NewBorder(nil, nil, g.info, container.NewHBox(g.retry, g.status), nil),
-	)
-	composer := widget.NewCard("", "", container.NewVBox(g.confirmation, g.input, footer))
-	g.window.SetContent(container.NewBorder(nil, composer, nil, nil, g.scroll))
+	newSession, err := gtk.ButtonNewWithLabel(g.tr("新会话"))
+	mustOK(err)
+	newSession.Connect("clicked", func() { g.newConversation() })
+	styleClass(newSession, "dsh-nav")
+	styleClass(newSession, "dsh-new")
+	g.newSession = newSession
+	newMarg, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	newMarg.SetMarginStart(12)
+	newMarg.SetMarginEnd(12)
+	newMarg.SetMarginBottom(4)
+	newMarg.PackStart(newSession, true, true, 0)
+	sidebar.PackStart(newMarg, false, false, 0)
+
+	agentButton, agentValue := g.navButton(g.tr("Agent"), g.chooseAgent)
+	modelButton, modelValue := g.navButton(g.tr("模型"), g.chooseModel)
+	safetyButton, safetyValue := g.navButton(g.tr("安全"), g.openSafetySettings)
+	appearanceButton, _ := g.navButton(g.tr("外观"), g.openSettings)
+	g.agentValue, g.modelValue, g.safetyValue = agentValue, modelValue, safetyValue
+	g.agentButton, g.modelButton, g.safetyButton, g.appearanceButton = agentButton, modelButton, safetyButton, appearanceButton
+	g.navButtons = []*gtk.Button{agentButton, modelButton, appearanceButton, safetyButton}
+	navBox, _ := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 2)
+	navBox.SetBorderWidth(8)
+	for _, button := range []*gtk.Button{agentButton, modelButton, appearanceButton, safetyButton} {
+		navBox.PackStart(button, false, false, 0)
+	}
+	sidebar.PackStart(navBox, false, false, 0)
+
+	sessionsCaption, err := gtk.LabelNew(g.tr("会话"))
+	mustOK(err)
+	sessionsCaption.SetXAlign(0)
+	styleClass(sessionsCaption, "dsh-caption")
+	capMarg, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	capMarg.SetMarginStart(18)
+	capMarg.SetMarginTop(10)
+	capMarg.SetMarginBottom(4)
+	capMarg.PackStart(sessionsCaption, false, false, 0)
+	sidebar.PackStart(capMarg, false, false, 0)
+
+	sessionList, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 2)
+	mustOK(err)
+	sessionList.SetBorderWidth(8)
+	g.sessionList = sessionList
+	g.sessionRows = make(map[string]*gtk.Button)
+	g.sessionRowText = make(map[string]string)
+	sessionScroll, err := gtk.ScrolledWindowNew(nil, nil)
+	mustOK(err)
+	sessionScroll.SetPolicy(gtk.POLICY_NEVER, gtk.POLICY_AUTOMATIC)
+	sessionScroll.Add(sessionList)
+	sessionScroll.SetVExpand(true)
+	sidebar.PackStart(sessionScroll, true, true, 0)
+
+	sidebarSeparator := gtkSeparator()
+	sidebar.PackStart(sidebarSeparator, false, false, 0)
+
+	sidebarFooter, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 6)
+	sidebarFooter.SetBorderWidth(10)
+	saveButton, err := gtk.ButtonNewWithLabel(g.tr("保存"))
+	mustOK(err)
+	saveButton.Connect("clicked", func() { g.saveSession() })
+	styleClass(saveButton, "dsh-ghost")
+	g.save = saveButton
+	saveButton.SetHExpand(true)
+	sidebarFooter.PackStart(saveButton, true, true, 0)
+	sidebar.PackStart(sidebarFooter, false, false, 0)
+
+	// ---- 右侧对话区 ----
+	sessionTitle, err := gtk.LabelNew("")
+	mustOK(err)
+	sessionTitle.SetXAlign(0)
+	styleClass(sessionTitle, "dsh-title")
+	g.sessionTitle = sessionTitle
+
+	status, err := gtk.LabelNew("")
+	mustOK(err)
+	status.SetXAlign(0)
+	styleClass(status, "dsh-caption")
+	status.SetLineWrap(true)
+	g.status = status
+
+	retry, err := gtk.ButtonNewWithLabel(g.tr("重试加载"))
+	mustOK(err)
+	retry.Connect("clicked", func() { g.initialize() })
+	retry.SetNoShowAll(true)
+	retry.SetVisible(false)
+	styleClass(retry, "dsh-ghost")
+	g.retry = retry
+
+	headerLeft, _ := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 2)
+	headerLeft.PackStart(sessionTitle, false, false, 0)
+	header, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	mustOK(err)
+	header.SetBorderWidth(14)
+	header.PackStart(headerLeft, true, true, 0)
+	header.PackEnd(retry, false, false, 0)
+
+	statusArea, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	statusArea.SetMarginStart(14)
+	statusArea.SetMarginEnd(14)
+	statusArea.PackStart(status, true, true, 0)
+
+	// 消息列表
+	history, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 14)
+	mustOK(err)
+	history.SetBorderWidth(18)
+	g.history = history
+	scroll, err := gtk.ScrolledWindowNew(nil, nil)
+	mustOK(err)
+	scroll.SetPolicy(gtk.POLICY_NEVER, gtk.POLICY_AUTOMATIC)
+	scroll.Add(history)
+	scroll.SetVExpand(true)
+	g.scroll = scroll
+	// 新增内容的布局在下一帧才完成，adjustment 的 upper 随后才增大；
+	// followOutput 先按旧值贴底可能落空，这里在 adjustment 变化后补一次，
+	// 保证工具卡片等没有流式刷新的场景也能停底部。
+	if adjustment := scroll.GetVAdjustment(); adjustment != nil {
+		adjustment.Connect("changed", func() {
+			if g.scrollFollowPending && g.autoScroll.GetActive() {
+				g.applyFollowScroll()
+			}
+		})
+	}
+
+	// 工具确认条
+	confirmText, err := gtk.LabelNew("")
+	mustOK(err)
+	confirmText.SetLineWrap(true)
+	confirmText.SetLineWrapMode(pango.WRAP_WORD_CHAR)
+	confirmText.SetXAlign(0)
+	confirmText.SetSelectable(true)
+	g.confirmText = confirmText
+	confirmScroll, err := gtk.ScrolledWindowNew(nil, nil)
+	mustOK(err)
+	confirmScroll.SetPolicy(gtk.POLICY_NEVER, gtk.POLICY_AUTOMATIC)
+	confirmScroll.SetSizeRequest(0, 110)
+	confirmScroll.Add(confirmText)
+
+	confirmTitle, err := gtk.LabelNew("")
+	mustOK(err)
+	confirmTitle.SetXAlign(0)
+	styleClass(confirmTitle, "dsh-card-title")
+	confirmTitle.SetMarkup("<b>" + glib.MarkupEscapeText(g.tr("工具调用确认")) + "</b>")
+
+	allowButton, err := gtk.ButtonNewWithLabel(g.tr("允许本次执行"))
+	mustOK(err)
+	allowButton.Connect("clicked", func() { g.answerTool(true) })
+	styleClass(allowButton, "dsh-primary")
+	g.allowToolButton = allowButton
+
+	denyButton, err := gtk.ButtonNewWithLabel(g.tr("拒绝本次执行"))
+	mustOK(err)
+	denyButton.Connect("clicked", func() { g.answerTool(false) })
+	g.denyToolButton = denyButton
+
+	confirmButtons, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	confirmButtons.PackEnd(denyButton, false, false, 0)
+	confirmButtons.PackEnd(allowButton, false, false, 0)
+
+	g.confirmTitle = confirmTitle
+	confirmation, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 8)
+	mustOK(err)
+	confirmation.PackStart(confirmTitle, false, false, 0)
+	confirmation.PackStart(confirmScroll, true, true, 0)
+	confirmation.PackStart(confirmButtons, false, false, 0)
+	styleClass(confirmation, "dsh-confirm")
+	confirmation.SetNoShowAll(true)
+	confirmation.SetVisible(false)
+	g.confirmation = confirmation
+
+	// 输入区
+	input, err := gtk.TextViewNew()
+	mustOK(err)
+	input.SetWrapMode(gtk.WRAP_WORD_CHAR)
+	input.SetAcceptsTab(false)
+	input.SetLeftMargin(10)
+	input.SetRightMargin(10)
+	input.SetTopMargin(8)
+	input.SetBottomMargin(8)
+	input.Connect("key-press-event", g.onInputKeyPress)
+	input.Connect("focus-in-event", func(interface{}, *gdk.Event) bool {
+		g.placeholder.SetVisible(false)
+		return false
+	})
+	input.Connect("focus-out-event", func(interface{}, *gdk.Event) bool {
+		if strings.TrimSpace(g.inputText()) == "" {
+			g.placeholder.SetVisible(true)
+		}
+		return false
+	})
+	styleClass(input, "dsh-input")
+	input.Connect("button-press-event", func(interface{}, *gdk.Event) bool {
+		// GtkTextView 的默认处理会把光标所在行滚进可视范围；输入内容较多行、
+		// 光标在屏幕外时，点击输入框会突然跳到文本末尾。这里记住点击前的
+		// 滚动位置，默认处理完成后再恢复，点击就不会引起滚动。
+		adjustment := g.inputScroll.GetVAdjustment()
+		if adjustment == nil {
+			return false
+		}
+		value := adjustment.GetValue()
+		glib.IdleAdd(func() { adjustment.SetValue(value) })
+		return false
+	})
+	buf, err := input.GetBuffer()
+	mustOK(err)
+	g.buffer = buf
+	buf.Connect("changed", func() {
+		if g.placeholder != nil {
+			g.placeholder.SetVisible(strings.TrimSpace(g.inputText()) == "")
+		}
+	})
+	g.input = input
+
+	inputScroll, err := gtk.ScrolledWindowNew(nil, nil)
+	mustOK(err)
+	inputScroll.SetPolicy(gtk.POLICY_NEVER, gtk.POLICY_AUTOMATIC)
+	inputScroll.SetSizeRequest(0, 74)
+	inputScroll.Add(input)
+	styleClass(inputScroll, "dsh-input-scroll")
+	g.inputScroll = inputScroll
+
+	placeholder, err := gtk.LabelNew(g.tr("输入消息，Enter 发送，Shift+Enter 换行"))
+	mustOK(err)
+	placeholder.SetXAlign(0)
+	placeholder.SetMarginStart(14)
+	placeholder.SetMarginTop(10)
+	styleClass(placeholder, "dsh-placeholder")
+	g.placeholder = placeholder
+
+	inputOverlay, err := gtk.OverlayNew()
+	mustOK(err)
+	inputOverlay.Add(inputScroll)
+	inputOverlay.AddOverlay(placeholder)
+	inputOverlay.SetOverlayPassThrough(placeholder, true)
+
+	send, err := gtk.ButtonNewWithLabel(g.tr("发送"))
+	mustOK(err)
+	send.Connect("clicked", func() { g.sendMessage() })
+	styleClass(send, "dsh-send")
+	g.send = send
+
+	stop, err := gtk.ButtonNewWithLabel(g.tr("停止"))
+	mustOK(err)
+	stop.Connect("clicked", func() { g.stopTask() })
+	g.stop = stop
+
+	autoScroll, err := gtk.CheckButtonNewWithLabel(g.tr("自动滚动"))
+	mustOK(err)
+	autoScroll.SetActive(true)
+	styleClass(autoScroll, "dsh-check")
+	g.autoScroll = autoScroll
+	// 勾选自动滚动时立即贴底，让视图跳转到最新内容。
+	autoScroll.Connect("toggled", func() {
+		if autoScroll.GetActive() {
+			g.followOutput()
+		}
+	})
+
+	contextUsage, err := gtk.LabelNew("")
+	mustOK(err)
+	contextUsage.SetXAlign(1)
+	styleClass(contextUsage, "dsh-caption")
+	g.contextUsage = contextUsage
+	g.setContextUsage(0)
+
+	composerBottom, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	composerBottom.PackStart(autoScroll, false, false, 0)
+	composerBottom.PackEnd(send, false, false, 0)
+	composerBottom.PackEnd(stop, false, false, 0)
+	composerBottom.PackEnd(contextUsage, false, false, 0)
+
+	composer, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 6)
+	mustOK(err)
+	composer.PackStart(confirmation, false, false, 0)
+	composer.PackStart(inputOverlay, false, true, 0)
+	composer.PackStart(composerBottom, false, false, 0)
+	styleClass(composer, "dsh-composer")
+	composerMargin, _ := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 0)
+	composerMargin.SetBorderWidth(10)
+	composerMargin.PackStart(composer, false, false, 0)
+
+	// 组装
+	rightColumn, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 0)
+	mustOK(err)
+	rightColumn.PackStart(header, false, false, 0)
+	rightColumn.PackStart(gtkSeparator(), false, false, 0)
+	rightColumn.PackStart(statusArea, false, false, 0)
+	rightColumn.PackStart(scroll, true, true, 0)
+	rightColumn.PackStart(composerMargin, false, false, 0)
+
+	root, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	mustOK(err)
+	root.PackStart(sidebar, false, false, 0)
+	root.PackStart(rightColumn, true, true, 0)
+	window.Add(root)
+	window.ShowAll()
+}
+
+func mustOK(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// onKeyPress 处理窗口级快捷键：Ctrl+S 保存，Ctrl+Enter 发送。
+func (g *desktopUI) onKeyPress(_ interface{}, event *gdk.Event) bool {
+	key := gdk.EventKeyNewFromEvent(event)
+	if key.State()&uint(gdk.CONTROL_MASK) == 0 {
+		return false
+	}
+	switch key.KeyVal() {
+	case gdk.KEY_s:
+		g.saveSession()
+		return true
+	case gdk.KEY_Return, gdk.KEY_KP_Enter:
+		g.sendMessage()
+		return true
+	}
+	return false
+}
+
+// onInputKeyPress 处理输入框内的快捷键：Enter 直接发送，Shift+Enter 插入换行。
+// Ctrl+S 与 Ctrl+Enter 由窗口级处理器负责。
+func (g *desktopUI) onInputKeyPress(_ interface{}, event *gdk.Event) bool {
+	key := gdk.EventKeyNewFromEvent(event)
+	switch key.KeyVal() {
+	case gdk.KEY_Return, gdk.KEY_KP_Enter:
+		if key.State()&uint(gdk.SHIFT_MASK) != 0 {
+			// Shift+Enter 不拦截，交给默认处理插入换行。
+			return false
+		}
+		g.sendMessage()
+		return true
+	}
+	return false
+}
+
+func (g *desktopUI) inputText() string {
+	start, end := g.buffer.GetBounds()
+	text, err := g.buffer.GetText(start, end, true)
+	if err != nil {
+		return ""
+	}
+	return text
+}
+
+func (g *desktopUI) setInputText(text string) {
+	g.buffer.SetText(text)
 }
 
 func (g *desktopUI) setBusy(busy bool) {
@@ -216,20 +581,16 @@ func (g *desktopUI) setBusy(busy bool) {
 			g.displayHistory(g.controller.History())
 		}
 	}
-	g.input.Disable()
-	g.send.Disable()
-	g.save.Disable()
-	g.newSession.Disable()
-	g.retry.Disable()
-	g.agentButton.Disable()
-	g.modelButton.Disable()
-	g.loadSessionButton.Disable()
-	g.safetyButton.Disable()
-	g.appearanceButton.Disable()
-	g.stop.Disable()
+	g.input.SetSensitive(false)
+	g.send.SetSensitive(false)
+	g.save.SetSensitive(false)
+	g.newSession.SetSensitive(false)
+	g.retry.SetSensitive(false)
+	g.setSidebarSensitive(false)
+	g.stop.SetSensitive(false)
 	if busy {
 		if g.cancel != nil && !g.closing {
-			g.stop.Enable()
+			g.stop.SetSensitive(true)
 		}
 		return
 	}
@@ -237,25 +598,34 @@ func (g *desktopUI) setBusy(busy bool) {
 		return
 	}
 	if g.controller == nil {
-		g.retry.Show()
-		g.retry.Enable()
+		g.retry.SetVisible(true)
+		g.retry.SetSensitive(true)
 		return
 	}
-	g.retry.Hide()
+	g.retry.SetVisible(false)
+	g.input.SetSensitive(true)
 	if g.controller.Info().HasModel {
-		g.input.Enable()
-		g.send.Enable()
+		g.send.SetSensitive(true)
 	} else {
-		g.input.Disable()
-		g.send.Disable()
+		g.send.SetSensitive(false)
 	}
-	g.save.Enable()
-	g.newSession.Enable()
-	g.agentButton.Enable()
-	g.modelButton.Enable()
-	g.loadSessionButton.Enable()
-	g.safetyButton.Enable()
-	g.appearanceButton.Enable()
+	g.save.SetSensitive(true)
+	g.newSession.SetSensitive(true)
+	g.setSidebarSensitive(true)
+}
+
+// setSidebarSensitive 启用或禁用侧栏导航按钮。
+func (g *desktopUI) setSidebarSensitive(sensitive bool) {
+	for _, button := range g.navButtons {
+		button.SetSensitive(sensitive)
+	}
+}
+
+// gtkSeparator 创建一个横向分隔线。
+func gtkSeparator() *gtk.Separator {
+	separator, err := gtk.SeparatorNew(gtk.ORIENTATION_HORIZONTAL)
+	mustOK(err)
+	return separator
 }
 
 func (g *desktopUI) initialize() {
@@ -269,7 +639,7 @@ func (g *desktopUI) initialize() {
 	go func() {
 		defer cancel()
 		c, err := controller.New(ctx, config.DefaultConfig, func(status string) {
-			fyne.Do(func() {
+			uiThread(func() {
 				if !g.closing && ctx.Err() == nil {
 					g.setLocalizedStatus(status)
 				}
@@ -279,7 +649,7 @@ func (g *desktopUI) initialize() {
 		if c != nil {
 			info = c.Info()
 		}
-		fyne.Do(func() {
+		uiThread(func() {
 			g.cancel = nil
 			g.controller = c
 			g.setBusy(false)
@@ -289,18 +659,15 @@ func (g *desktopUI) initialize() {
 			}
 			if err != nil {
 				g.setStatus("加载失败；修正配置后点击“重新加载配置”")
-				g.addMessage(g.tr("加载失败"), g.localizeError(err).Error())
+				g.addMessageCard(g.tr("加载失败"), g.localizeError(err).Error())
 				return
 			}
 			g.showInfo(info)
 			if !info.HasModel {
 				g.setStatus("请先配置模型；点击“切换模型”添加或选择模型")
-			} else if info.NeedConfirm {
-				g.setStatus("就绪 · 工具调用需确认")
-			} else {
-				g.setStatus("就绪 · 工具调用自动执行")
 			}
-			g.window.Canvas().Focus(g.input)
+			g.input.GrabFocus()
+			g.refreshSessions()
 		})
 	}()
 }
@@ -310,7 +677,93 @@ func (g *desktopUI) showInfo(info controller.Info) {
 	if !info.HasModel {
 		modelName = g.tr("未配置")
 	}
-	g.info.SetText(fmt.Sprintf(g.tr("Agent · %s    模型 · %s    用量 · %d tokens"), info.AgentName, modelName, info.Usage))
+	g.setContextUsage(info.Usage)
+	g.sessionTitle.SetText(info.SessionName)
+	if g.agentValue != nil {
+		g.agentValue.SetText(info.AgentName)
+	}
+	if g.modelValue != nil {
+		g.modelValue.SetText(modelName)
+	}
+	if g.safetyValue != nil {
+		if info.NeedConfirm {
+			g.safetyValue.SetText(g.tr("需确认"))
+		} else {
+			g.safetyValue.SetText(g.tr("自动执行"))
+		}
+	}
+}
+
+// setContextUsage 刷新右下角的上下文占用标签。Usage 即当前上下文窗口占用的 token 数。
+func (g *desktopUI) setContextUsage(usage int) {
+	g.contextUsage.SetText(g.trf("占用上下文: %d tokens", usage))
+}
+
+// refreshSessions 在后台读取会话列表后刷新侧栏。
+func (g *desktopUI) refreshSessions() {
+	if g.controller == nil {
+		return
+	}
+	c := g.controller
+	current := c.Info().SessionName
+	go func() {
+		names, err := c.ListSessions()
+		if err != nil {
+			return
+		}
+		uiThread(func() {
+			if g.controller != c {
+				return
+			}
+			g.setSessionRows(names, current)
+		})
+	}()
+}
+
+// setSessionRows 重建侧栏的会话列表。
+func (g *desktopUI) setSessionRows(names []string, current string) {
+	children := g.sessionList.GetChildren()
+	if children != nil {
+		children.Foreach(func(item interface{}) {
+			if widget, ok := item.(*gtk.Widget); ok {
+				g.sessionList.Remove(widget)
+			}
+		})
+	}
+	g.sessionRows = make(map[string]*gtk.Button, len(names))
+	g.sessionRowText = make(map[string]string, len(names))
+	// ListSessions 已按 json 文件修改时间降序返回，最新修改的会话排在最上面，直接按顺序渲染。
+	for _, name := range names {
+		label, err := gtk.LabelNew(name)
+		mustOK(err)
+		label.SetXAlign(0)
+		label.SetEllipsize(pango.ELLIPSIZE_MIDDLE)
+		button, err := gtk.ButtonNew()
+		mustOK(err)
+		button.Add(label)
+		styleClass(button, "dsh-nav")
+		rowName := name
+		button.Connect("clicked", func() { g.selectSession(rowName) })
+		if name == current {
+			styleClass(button, "dsh-nav-active")
+		}
+		g.sessionList.PackStart(button, false, false, 0)
+		button.ShowAll()
+		g.sessionRows[name] = button
+		g.sessionRowText[name] = name
+	}
+}
+
+// selectSession 加载用户点击的历史会话。
+func (g *desktopUI) selectSession(name string) {
+	if g.busy || g.closing || g.controller == nil {
+		return
+	}
+	if name == g.controller.Info().SessionName {
+		return
+	}
+	g.runManagement("正在保存当前会话并加载所选会话…", "会话已加载", true,
+		func(_ context.Context, c *controller.Controller) error { return c.LoadSession(name) })
 }
 
 func (g *desktopUI) runManagement(status, success string, reloadHistory bool, operation func(context.Context, *controller.Controller) error) {
@@ -329,7 +782,7 @@ func (g *desktopUI) runManagement(status, success string, reloadHistory bool, op
 		if reloadHistory {
 			history = c.History()
 		}
-		fyne.Do(func() {
+		uiThread(func() {
 			cancel()
 			g.cancel = nil
 			g.showInfo(info)
@@ -348,8 +801,88 @@ func (g *desktopUI) runManagement(status, success string, reloadHistory bool, op
 			if g.closing {
 				g.beginClose()
 			}
+			g.refreshSessions()
 		})
 	}()
+}
+
+func (g *desktopUI) showError(err error, parent *gtk.Window) {
+	g.showMessage(parent, gtk.MESSAGE_ERROR, g.tr("错误"), g.localizeError(err).Error())
+}
+
+// showMessage 显示带确定按钮的消息对话框。
+func (g *desktopUI) showMessage(parent *gtk.Window, kind gtk.MessageType, title, text string) {
+	flags := gtk.DialogFlags(gtk.DIALOG_MODAL | gtk.DIALOG_DESTROY_WITH_PARENT)
+	var dialog *gtk.MessageDialog
+	if parent != nil {
+		dialog = gtk.MessageDialogNew(parent, flags, kind, gtk.BUTTONS_OK, "%s", text)
+	} else {
+		dialog = gtk.MessageDialogNew(nil, flags, kind, gtk.BUTTONS_OK, "%s", text)
+	}
+	dialog.SetTitle(title)
+	dialog.Connect("response", func(d *gtk.MessageDialog, response int) { d.Destroy() })
+	dialog.ShowAll()
+}
+
+// showConfirm 显示是/否确认对话框，选择后调用 onAnswer。
+func (g *desktopUI) showConfirm(parent *gtk.Window, title, text string, onAnswer func(bool)) {
+	flags := gtk.DialogFlags(gtk.DIALOG_MODAL | gtk.DIALOG_DESTROY_WITH_PARENT)
+	var dialog *gtk.MessageDialog
+	if parent != nil {
+		dialog = gtk.MessageDialogNew(parent, flags, gtk.MESSAGE_QUESTION, gtk.BUTTONS_YES_NO, "%s", text)
+	} else {
+		dialog = gtk.MessageDialogNew(nil, flags, gtk.MESSAGE_QUESTION, gtk.BUTTONS_YES_NO, "%s", text)
+	}
+	dialog.SetTitle(title)
+	dialog.Connect("response", func(d *gtk.MessageDialog, response int) {
+		answer := response == int(gtk.RESPONSE_YES)
+		d.Destroy()
+		onAnswer(answer)
+	})
+	dialog.ShowAll()
+}
+
+// showInfoDialog 显示信息对话框。
+func (g *desktopUI) showInfoDialog(title, text string) {
+	g.showMessage(g.window, gtk.MESSAGE_INFO, title, text)
+}
+
+// newFormDialog 创建带确定/取消按钮的表单对话框，返回对话框和内容网格。
+func (g *desktopUI) newFormDialog(title, okLabel string) (*gtk.Dialog, *gtk.Grid) {
+	dialog, err := gtk.DialogNewWithButtons(title, g.window,
+		gtk.DialogFlags(gtk.DIALOG_MODAL|gtk.DIALOG_DESTROY_WITH_PARENT),
+		[]interface{}{g.tr("取消"), gtk.RESPONSE_CANCEL},
+		[]interface{}{okLabel, gtk.RESPONSE_OK})
+	mustOK(err)
+	dialog.SetDefaultResponse(gtk.RESPONSE_OK)
+	dialog.SetDefaultSize(480, 0)
+	area, err := dialog.GetContentArea()
+	mustOK(err)
+	area.SetBorderWidth(12)
+	grid, err := gtk.GridNew()
+	mustOK(err)
+	grid.SetRowSpacing(8)
+	grid.SetColumnSpacing(12)
+	area.PackStart(grid, true, true, 0)
+	return dialog, grid
+}
+
+// formRow 在网格中追加一行表单。
+func formRow(grid *gtk.Grid, row int, labelText string, w gtk.IWidget) {
+	label, err := gtk.LabelNew(labelText)
+	mustOK(err)
+	label.SetXAlign(0)
+	label.SetMarginTop(4)
+	grid.Attach(label, 0, row, 1, 1)
+	grid.Attach(w, 1, row, 1, 1)
+}
+
+// textEntry 创建一个带占位文本的输入框。
+func (g *desktopUI) textEntry(placeholder string) *gtk.Entry {
+	entry, err := gtk.EntryNew()
+	mustOK(err)
+	entry.SetPlaceholderText(placeholder)
+	return entry
 }
 
 func (g *desktopUI) chooseAgent() {
@@ -359,33 +892,70 @@ func (g *desktopUI) chooseAgent() {
 	c := g.controller
 	go func() {
 		names, err := c.ListAgents()
-		fyne.Do(func() {
+		uiThread(func() {
 			if err != nil {
 				g.showError(err, g.window)
 				return
 			}
 			if len(names) == 0 {
-				dialog.ShowInformation(g.tr("没有 Agent"), g.tr("配置目录中没有可用的 Agent。"), g.window)
+				g.showInfoDialog(g.tr("没有 Agent"), g.tr("配置目录中没有可用的 Agent。"))
 				return
 			}
-			selection := widget.NewSelect(names, nil)
 			current := c.Info().AgentName
-			selection.SetSelected(current)
-			dialog.ShowForm(g.tr("切换 Agent"), g.tr("应用"), g.tr("取消"), []*widget.FormItem{
-				widget.NewFormItem(g.tr("Agent"), selection),
-			}, func(ok bool) {
-				if ok && selection.Selected != "" && selection.Selected != current {
-					name := selection.Selected
-					g.runManagement("正在切换 Agent 并连接其 MCP 工具…", "Agent 已切换", false,
-						func(ctx context.Context, c *controller.Controller) error {
-							return c.SwitchAgent(ctx, name, func(status string) {
-								fyne.Do(func() { g.setLocalizedStatus(status) })
-							})
-						})
+			selection, err := gtk.ComboBoxTextNew()
+			mustOK(err)
+			for _, name := range names {
+				selection.Append(name, name)
+			}
+			selection.SetActiveID(current)
+			g.showSelectionDialog(g.tr("切换 Agent"), g.tr("应用"), g.tr("Agent"), selection, func() string {
+				selected := selection.GetActiveID()
+				if selected == "" || selected == current {
+					return ""
 				}
-			}, g.window)
+				return selected
+			}, func(name string) {
+				g.runManagement("正在切换 Agent 并连接其 MCP 工具…", "Agent 已切换", false,
+					func(ctx context.Context, c *controller.Controller) error {
+						return c.SwitchAgent(ctx, name, func(status string) {
+							uiThread(func() { g.setLocalizedStatus(status) })
+						})
+					})
+			})
 		})
 	}()
+}
+
+// showSelectionDialog 显示只有一个下拉选择的对话框。
+// selected 返回空串表示不执行操作。
+func (g *desktopUI) showSelectionDialog(title, okLabel, fieldLabel string, selection *gtk.ComboBoxText, selected func() string, apply func(string)) {
+	dialog, err := gtk.DialogNewWithButtons(title, g.window,
+		gtk.DialogFlags(gtk.DIALOG_MODAL|gtk.DIALOG_DESTROY_WITH_PARENT),
+		[]interface{}{g.tr("取消"), gtk.RESPONSE_CANCEL},
+		[]interface{}{okLabel, gtk.RESPONSE_OK})
+	mustOK(err)
+	dialog.SetDefaultResponse(gtk.RESPONSE_OK)
+	area, err := dialog.GetContentArea()
+	mustOK(err)
+	area.SetSpacing(8)
+	area.SetBorderWidth(12)
+	label, err := gtk.LabelNew(fieldLabel)
+	mustOK(err)
+	label.SetXAlign(0)
+	area.PackStart(label, false, false, 0)
+	area.PackStart(selection, false, false, 0)
+	dialog.Connect("response", func(d *gtk.Dialog, response int) {
+		value := ""
+		ok := response == int(gtk.RESPONSE_OK)
+		if ok {
+			value = selected()
+		}
+		d.Destroy()
+		if ok && value != "" {
+			apply(value)
+		}
+	})
+	dialog.ShowAll()
 }
 
 func (g *desktopUI) chooseModel() {
@@ -395,7 +965,7 @@ func (g *desktopUI) chooseModel() {
 	c := g.controller
 	go func() {
 		names, err := c.ListModels()
-		fyne.Do(func() {
+		uiThread(func() {
 			if err != nil {
 				g.showError(err, g.window)
 				return
@@ -404,105 +974,127 @@ func (g *desktopUI) chooseModel() {
 				g.createModel()
 				return
 			}
-			selection := widget.NewSelect(names, nil)
 			current := c.Info().ModelName
-			selection.SetSelected(current)
-			var chooser *dialog.FormDialog
-			create := widget.NewButton(g.tr("添加 OpenAI 兼容模型…"), func() {
-				chooser.Hide()
-				g.createModel()
-			})
-			chooser = dialog.NewForm(g.tr("切换模型"), g.tr("应用并设为默认"), g.tr("取消"), []*widget.FormItem{
-				widget.NewFormItem(g.tr("模型配置"), selection),
-				widget.NewFormItem(g.tr("新建"), create),
-			}, func(ok bool) {
-				if ok && selection.Selected != "" && selection.Selected != current {
-					name := selection.Selected
-					g.runManagement("正在切换模型…", "模型已切换并设为默认", false,
-						func(_ context.Context, c *controller.Controller) error { return c.SwitchModel(name) })
-				}
-			}, g.window)
-			chooser.Show()
+			selection, err := gtk.ComboBoxTextNew()
+			mustOK(err)
+			for _, name := range names {
+				selection.Append(name, name)
+			}
+			selection.SetActiveID(current)
+			g.showModelDialog(selection, current)
 		})
 	}()
+}
+
+func (g *desktopUI) showModelDialog(selection *gtk.ComboBoxText, current string) {
+	dialog, err := gtk.DialogNewWithButtons(g.tr("切换模型"), g.window,
+		gtk.DialogFlags(gtk.DIALOG_MODAL|gtk.DIALOG_DESTROY_WITH_PARENT),
+		[]interface{}{g.tr("取消"), gtk.RESPONSE_CANCEL},
+		[]interface{}{g.tr("应用并设为默认"), gtk.RESPONSE_OK})
+	mustOK(err)
+	dialog.SetDefaultResponse(gtk.RESPONSE_OK)
+	area, err := dialog.GetContentArea()
+	mustOK(err)
+	area.SetSpacing(8)
+	area.SetBorderWidth(12)
+	label, err := gtk.LabelNew(g.tr("模型配置"))
+	mustOK(err)
+	label.SetXAlign(0)
+	area.PackStart(label, false, false, 0)
+	area.PackStart(selection, false, false, 0)
+	create, err := gtk.ButtonNewWithLabel(g.tr("添加 OpenAI 兼容模型…"))
+	mustOK(err)
+	create.Connect("clicked", func() {
+		dialog.Destroy()
+		g.createModel()
+	})
+	area.PackStart(create, false, false, 0)
+	dialog.Connect("response", func(d *gtk.Dialog, response int) {
+		value := ""
+		ok := response == int(gtk.RESPONSE_OK)
+		if ok {
+			value = selection.GetActiveID()
+		}
+		d.Destroy()
+		if ok && value != "" && value != current {
+			name := value
+			g.runManagement("正在切换模型…", "模型已切换并设为默认", false,
+				func(_ context.Context, c *controller.Controller) error { return c.SwitchModel(name) })
+		}
+	})
+	dialog.ShowAll()
 }
 
 func (g *desktopUI) createModel() {
 	if g.busy || g.closing || g.controller == nil {
 		return
 	}
-	name := widget.NewEntry()
-	name.SetPlaceHolder(g.tr("例如：local-qwen"))
-	baseURL := widget.NewEntry()
-	baseURL.SetPlaceHolder("https://api.openai.com/v1")
-	apiKey := widget.NewPasswordEntry()
-	apiKey.SetPlaceHolder(g.tr("可留空，配置文件会以明文保存"))
-	modelID := widget.NewEntry()
-	modelID.SetPlaceHolder(g.tr("例如：gpt-4o-mini"))
+	name := g.textEntry(g.tr("例如：local-qwen"))
+	baseURL := g.textEntry("https://api.openai.com/v1")
+	apiKey, err := gtk.EntryNew()
+	mustOK(err)
+	apiKey.SetVisibility(false)
+	apiKey.SetPlaceholderText(g.tr("可留空，配置文件会以明文保存"))
+	modelID := g.textEntry(g.tr("例如：gpt-4o-mini"))
+
+	dialog, grid := g.newFormDialog(g.tr("添加模型配置"), g.tr("保存并切换"))
+	formRow(grid, 0, g.tr("名称"), name)
+	formRow(grid, 1, g.tr("Base URL"), baseURL)
+	formRow(grid, 2, g.tr("API Key"), apiKey)
+	formRow(grid, 3, g.tr("模型 ID"), modelID)
+
+	errorLabel, err := gtk.LabelNew("")
+	mustOK(err)
+	errorLabel.SetXAlign(0)
+	errorLabel.SetLineWrap(true)
+	styleClass(errorLabel, "dsh-error")
+	errorLabel.SetVisible(false)
+	area, err := dialog.GetContentArea()
+	mustOK(err)
+	area.PackStart(errorLabel, false, false, 0)
+
+	dialog.Connect("response", func(d *gtk.Dialog, response int) {
+		if response != int(gtk.RESPONSE_OK) {
+			d.Destroy()
+			return
+		}
+		nameValue, existErr := name.GetText()
+		mustOK(existErr)
+		baseURLValue, existErr := baseURL.GetText()
+		mustOK(existErr)
+		apiKeyValue, existErr := apiKey.GetText()
+		mustOK(existErr)
+		modelValue, existErr := modelID.GetText()
+		mustOK(existErr)
+		if message := g.validateModelForm(nameValue, baseURLValue, modelValue); message != "" {
+			errorLabel.SetText(message)
+			errorLabel.SetVisible(true)
+			return
+		}
+		d.Destroy()
+		g.runManagement("正在保存并切换模型…", "模型配置已保存并设为默认", false,
+			func(_ context.Context, c *controller.Controller) error {
+				return c.CreateModel(nameValue, baseURLValue, apiKeyValue, modelValue)
+			})
+	})
+	dialog.ShowAll()
+}
+
+// validateModelForm 返回空串表示表单有效。
+func (g *desktopUI) validateModelForm(name, baseURL, modelID string) string {
 	for _, item := range []struct {
-		entry   *widget.Entry
+		value   string
 		message string
 	}{
 		{name, "配置名称不能为空"},
 		{baseURL, "Base URL 不能为空"},
 		{modelID, "模型 ID 不能为空"},
 	} {
-		message := item.message
-		item.entry.Validator = func(value string) error {
-			if strings.TrimSpace(value) == "" {
-				return errors.New(g.tr(message))
-			}
-			return nil
+		if strings.TrimSpace(item.value) == "" {
+			return g.tr(item.message)
 		}
 	}
-	dialog.ShowForm(g.tr("添加模型配置"), g.tr("保存并切换"), g.tr("取消"), []*widget.FormItem{
-		widget.NewFormItem(g.tr("名称"), name),
-		widget.NewFormItem(g.tr("Base URL"), baseURL),
-		widget.NewFormItem(g.tr("API Key"), apiKey),
-		widget.NewFormItem(g.tr("模型 ID"), modelID),
-	}, func(ok bool) {
-		if !ok {
-			return
-		}
-		nameValue, baseURLValue := name.Text, baseURL.Text
-		apiKeyValue, modelValue := apiKey.Text, modelID.Text
-		g.runManagement("正在保存并切换模型…", "模型配置已保存并设为默认", false,
-			func(_ context.Context, c *controller.Controller) error {
-				return c.CreateModel(nameValue, baseURLValue, apiKeyValue, modelValue)
-			})
-	}, g.window)
-}
-
-func (g *desktopUI) chooseSession() {
-	if g.busy || g.controller == nil {
-		return
-	}
-	c := g.controller
-	go func() {
-		names, err := c.ListSessions()
-		fyne.Do(func() {
-			if err != nil {
-				g.showError(err, g.window)
-				return
-			}
-			if len(names) == 0 {
-				dialog.ShowInformation(g.tr("没有已保存会话"), g.tr("发送一条消息后，会话会自动保存到配置目录。"), g.window)
-				return
-			}
-			selection := widget.NewSelect(names, nil)
-			current := c.Info().SessionName
-			selection.SetSelected(current)
-			dialog.ShowForm(g.tr("加载会话"), g.tr("加载"), g.tr("取消"), []*widget.FormItem{
-				widget.NewFormItem(g.tr("已保存会话"), selection),
-			}, func(ok bool) {
-				if ok && selection.Selected != "" && selection.Selected != current {
-					name := selection.Selected
-					g.runManagement("正在保存当前会话并加载所选会话…", "会话已加载", true,
-						func(_ context.Context, c *controller.Controller) error { return c.LoadSession(name) })
-				}
-			}, g.window)
-		})
-	}()
+	return ""
 }
 
 func (g *desktopUI) openSafetySettings() {
@@ -510,35 +1102,37 @@ func (g *desktopUI) openSafetySettings() {
 		return
 	}
 	needConfirm := g.controller.Info().NeedConfirm
-	confirmCheck := widget.NewCheck(g.tr("每次执行工具调用前都要求确认"), nil)
-	confirmCheck.SetChecked(needConfirm)
-	warning := widget.NewLabel(g.tr("工具会在当前真实系统环境中运行；目前没有沙箱。关闭确认后，模型可能自动执行工具。"))
-	warning.Wrapping = fyne.TextWrapWord
-	dialog.ShowForm(g.tr("安全配置"), g.tr("保存"), g.tr("取消"), []*widget.FormItem{
-		widget.NewFormItem(g.tr("工具执行"), confirmCheck),
-		widget.NewFormItem(g.tr("运行环境"), warning),
-	}, func(ok bool) {
-		if ok && confirmCheck.Checked != needConfirm {
-			value := confirmCheck.Checked
+	confirmCheck, err := gtk.CheckButtonNewWithLabel(g.tr("每次执行工具调用前都要求确认"))
+	mustOK(err)
+	confirmCheck.SetActive(needConfirm)
+	warning, err := gtk.LabelNew(g.tr("工具会在当前真实系统环境中运行；目前没有沙箱。关闭确认后，模型可能自动执行工具。"))
+	mustOK(err)
+	warning.SetLineWrap(true)
+	warning.SetXAlign(0)
+	warning.SetLineWrapMode(pango.WRAP_WORD_CHAR)
+	warning.SetMaxWidthChars(50)
+	styleClass(warning, "dsh-secondary")
+
+	dialog, grid := g.newFormDialog(g.tr("安全配置"), g.tr("保存"))
+	formRow(grid, 0, g.tr("工具执行"), confirmCheck)
+	formRow(grid, 1, g.tr("运行环境"), warning)
+	dialog.Connect("response", func(d *gtk.Dialog, response int) {
+		ok := response == int(gtk.RESPONSE_OK)
+		value := confirmCheck.GetActive()
+		d.Destroy()
+		if ok && value != needConfirm {
 			g.runManagement("正在保存安全配置…", "安全配置已保存", false,
 				func(_ context.Context, c *controller.Controller) error { return c.SetNeedConfirm(value) })
 		}
-	}, g.window)
+	})
+	dialog.ShowAll()
 }
 
+// displayHistory 清空并重建历史消息。
 func (g *desktopUI) displayHistory(items []controller.HistoryItem) {
-	g.history.RemoveAll()
+	g.clearHistory()
 	g.response = nil
 	for _, item := range items {
-		title := g.tr("助手")
-		switch item.Role {
-		case "user":
-			title = g.tr("你")
-		case "tool":
-			title = g.tr("工具结果")
-		case "compact":
-			title = g.tr("上下文摘要")
-		}
 		text := item.Text
 		if item.AttachmentCount > 0 {
 			if text != "" {
@@ -555,13 +1149,31 @@ func (g *desktopUI) displayHistory(items []controller.HistoryItem) {
 		if text == "" && item.Reasoning != "" {
 			text = g.tr("（此消息只有 reasoning 内容）")
 		}
-		_, card := g.addMessage(title, text)
-		if item.Reasoning != "" {
-			reasoning := wrappedLabel(item.Reasoning)
-			card.Add(widget.NewCard("", "", reasoning))
+		switch item.Role {
+		case "user":
+			g.addUserBubble(text)
+		case "tool":
+			g.addToolCard(g.tr("工具结果"), text)
+		case "compact":
+			g.addAssistantBlock(g.tr("上下文摘要"), text, item.Reasoning)
+		default:
+			g.addAssistantBlock(g.tr("助手"), text, item.Reasoning)
 		}
 	}
 	g.followOutput()
+}
+
+// clearHistory 移除历史区所有子控件。
+func (g *desktopUI) clearHistory() {
+	children := g.history.GetChildren()
+	if children == nil {
+		return
+	}
+	children.Foreach(func(item interface{}) {
+		if widget, ok := item.(*gtk.Widget); ok {
+			g.history.Remove(widget)
+		}
+	})
 }
 
 func (g *desktopUI) sendMessage() {
@@ -572,12 +1184,12 @@ func (g *desktopUI) sendMessage() {
 		g.setStatus("请先点击“切换模型”配置模型")
 		return
 	}
-	prompt := g.input.Text
+	prompt := g.inputText()
 	if strings.TrimSpace(prompt) == "" {
 		return
 	}
-	g.input.SetText("")
-	g.addMessage(g.tr("你"), prompt)
+	g.setInputText("")
+	g.addUserBubble(prompt)
 	ctx, cancel := context.WithCancel(context.Background())
 	g.cancel = cancel
 	g.setBusy(true)
@@ -588,7 +1200,7 @@ func (g *desktopUI) sendMessage() {
 		defer cancel()
 		err := c.Run(ctx, prompt, callbacks)
 		info := c.Info()
-		fyne.Do(func() {
+		uiThread(func() {
 			g.cancel = nil
 			g.clearConfirmation()
 			g.showInfo(info)
@@ -596,22 +1208,24 @@ func (g *desktopUI) sendMessage() {
 			var saveErr *controller.SaveError
 			switch {
 			case err == nil:
-				g.setStatus("本轮完成 · 已保存")
+				// 正常完成不显示状态，只清空上一次的提示。
+				g.setStatus("")
 			case errors.As(err, &saveErr):
-				g.addMessage(g.tr("会话保存失败"), g.localizeError(err).Error())
+				g.addMessageCard(g.tr("会话保存失败"), g.localizeError(err).Error())
 				g.setStatus("保存失败；请点击“保存”重试")
 			case errors.Is(err, agent.ErrInterrupted):
-				g.addMessage(g.tr("已停止"), g.tr("本轮已取消；会话已按现有 Runtime 的结果保存。"))
-				g.setStatus("已停止 · 已保存")
+				g.addMessageCard(g.tr("已停止"), g.tr("本轮已取消；会话已按现有 Runtime 的结果保存。"))
+				g.setStatus("已停止，会话已保存")
 			default:
-				g.addMessage(g.tr("本轮出错"), g.localizeError(err).Error()+"\n"+g.tr("会话已按现有 Runtime 的结果保存。"))
-				g.setStatus("请求出错 · 会话已保存")
+				g.addMessageCard(g.tr("本轮出错"), g.localizeError(err).Error()+"\n"+g.tr("会话已按现有 Runtime 的结果保存。"))
+				g.setStatus("请求出错，会话已保存")
 			}
 			if g.closing {
 				g.beginClose()
 				return
 			}
-			g.window.Canvas().Focus(g.input)
+			g.input.GrabFocus()
+			g.refreshSessions()
 		})
 	}()
 }
@@ -619,7 +1233,7 @@ func (g *desktopUI) sendMessage() {
 func (g *desktopUI) stopTask() {
 	if g.cancel != nil {
 		g.cancel()
-		g.stop.Disable()
+		g.stop.SetSensitive(false)
 		g.clearConfirmation()
 		g.setStatus("正在停止并保存，请等待当前任务收尾…")
 	}
@@ -648,19 +1262,19 @@ func (g *desktopUI) sessionOperation(newSession bool) {
 			err = c.Save()
 		}
 		info := c.Info()
-		fyne.Do(func() {
+		uiThread(func() {
 			g.setBusy(false)
 			if err != nil {
-				g.addMessage(g.tr("保存失败"), g.localizeError(err).Error())
+				g.addMessageCard(g.tr("保存失败"), g.localizeError(err).Error())
 				g.setStatus("保存失败；可点击“保存”重试")
 			} else {
 				if newSession {
-					g.history.RemoveAll()
+					g.clearHistory()
 					g.response = nil
 				}
 				g.showInfo(info)
 				if newSession {
-					g.setStatus("新会话已创建 · 上一会话已保存")
+					g.setStatus("新会话已创建，上一会话已保存")
 				} else {
 					g.setStatus("已保存")
 				}
@@ -668,6 +1282,7 @@ func (g *desktopUI) sessionOperation(newSession bool) {
 			if g.closing {
 				g.beginClose()
 			}
+			g.refreshSessions()
 		})
 	}()
 }
@@ -696,18 +1311,20 @@ func (g *desktopUI) beginClose() {
 	c := g.controller
 	go func() {
 		err := c.Save()
-		fyne.Do(func() {
+		uiThread(func() {
 			if err != nil {
 				g.closing = false
 				g.setBusy(false)
 				g.setStatus("退出前保存失败")
-				g.addMessage(g.tr("保存失败"), g.localizeError(err).Error())
-				dialog.ShowConfirm(g.tr("保存失败"), g.localizeError(err).Error()+"\n\n"+g.tr("仍要退出吗？未保存内容可能丢失。"), func(exit bool) {
-					if exit && !g.busy {
-						g.closing = true
-						g.releaseAndClose()
-					}
-				}, g.window)
+				g.addMessageCard(g.tr("保存失败"), g.localizeError(err).Error())
+				g.showConfirm(g.window, g.tr("保存失败"),
+					g.localizeError(err).Error()+"\n\n"+g.tr("仍要退出吗？未保存内容可能丢失。"),
+					func(exit bool) {
+						if exit && !g.busy {
+							g.closing = true
+							g.releaseAndClose()
+						}
+					})
 				return
 			}
 			g.releaseAndClose()
@@ -720,17 +1337,16 @@ func (g *desktopUI) releaseAndClose() {
 	g.setStatus("正在清理 GUI 子进程并关闭资源…")
 	c := g.controller
 	go func() {
-		// Exit cleanup belongs to the GUI. The shared tool/runtime process
-		// management is used as-is and is not replaced or modified.
+		// 退出清理属于 GUI。共享的工具/运行时进程管理保持原样，不做替换或修改。
 		if err := killChildProcessTree(); err != nil {
-			fyne.LogError("GUI 退出时清理子进程失败", err)
+			fmt.Fprintln(os.Stderr, "GUI 退出时清理子进程失败:", err)
 		}
 		if c != nil {
 			if err := c.Close(); err != nil {
-				fyne.LogError("关闭 MCP 连接失败", err)
+				fmt.Fprintln(os.Stderr, "关闭 MCP 连接失败:", err)
 			}
 		}
-		fyne.Do(g.closeWindow)
+		uiThread(g.closeWindow)
 	}()
 }
 
@@ -740,6 +1356,11 @@ func (g *desktopUI) closeWindow() {
 		g.settingsWindow = nil
 		settingsWindow.Close()
 	}
-	g.window.SetCloseIntercept(nil)
-	g.window.Close()
+	if g.cssProvider != nil {
+		if screen, err := gdk.ScreenGetDefault(); err == nil {
+			gtk.RemoveProviderForScreen(screen, g.cssProvider)
+		}
+	}
+	g.window.Destroy()
+	gtk.MainQuit()
 }

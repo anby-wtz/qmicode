@@ -5,142 +5,333 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"time"
 
 	"qmicode-go/codelib/agent"
 	"qmicode-go/gui/controller"
 
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/theme"
-	"fyne.io/fyne/v2/widget"
+	"github.com/gotk3/gotk3/gdk"
+	"github.com/gotk3/gotk3/glib"
+	"github.com/gotk3/gotk3/gtk"
+	"github.com/gotk3/gotk3/pango"
 )
 
+// flushInterval 是流式输出批处理间隔。
+const flushInterval = 40 * time.Millisecond
+
+// responseView 是当前流式回答的控件集合。
 type responseView struct {
-	answer         *widget.Label
-	reasoning      *widget.Label
-	reasoningPanel *widget.Card
+	answer     *gtk.Label
+	reasoning  *gtk.Label
+	expander   *gtk.Expander
+	answerBox  *gtk.Box
+	answerText string
 }
 
-func wrappedLabel(text string) *widget.Label {
-	label := widget.NewLabel(text)
-	label.Wrapping = fyne.TextWrapWord
+// newWrappedLabel 创建自动换行、可选择的文本标签。
+func newWrappedLabel(text string) *gtk.Label {
+	label, err := gtk.LabelNew(text)
+	mustOK(err)
+	label.SetLineWrap(true)
+	label.SetLineWrapMode(pango.WRAP_WORD_CHAR)
+	label.SetXAlign(0)
+	label.SetSelectable(true)
 	return label
 }
 
-// addMessage is only called on the UI goroutine. Plain text rendering keeps the
-// first version predictable for arbitrary command output; each card can be copied.
-func (g *desktopUI) addMessage(title, text string) (*widget.Label, *fyne.Container) {
-	label := wrappedLabel(text)
-	copyButton := widget.NewButtonWithIcon(g.tr("复制"), theme.ContentCopyIcon(), func() {
-		g.window.Clipboard().SetContent(label.Text)
-	})
-	heading := widget.NewLabelWithStyle(title, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	heading.SizeName = theme.SizeNameSubHeadingText
-	content := container.NewVBox(
-		container.NewBorder(nil, nil, nil, copyButton, heading),
-		label,
-	)
-	g.history.Add(widget.NewCard("", "", content))
+// newHeading 创建粗体标题标签。
+func newHeading(text string) *gtk.Label {
+	label, err := gtk.LabelNew("")
+	mustOK(err)
+	label.SetMarkup("<b>" + glib.MarkupEscapeText(text) + "</b>")
+	label.SetXAlign(0)
+	return label
+}
+
+// addUserBubble 以右对齐气泡显示一条用户消息。
+func (g *desktopUI) addUserBubble(text string) {
+	bubble, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 4)
+	mustOK(err)
+	label := newWrappedLabel(text)
+	bubble.PackStart(label, false, false, 0)
+	styleClass(bubble, "dsh-bubble")
+	row, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	mustOK(err)
+	row.PackEnd(bubble, true, true, 0)
+	g.history.PackStart(row, false, false, 0)
+	row.ShowAll()
 	g.followOutput()
-	return label, content
+}
+
+// addAssistantRow 创建一行助手消息容器：左侧头像点 + 右侧内容列。
+func (g *desktopUI) addAssistantRow() (*gtk.Box, *gtk.Box) {
+	dot, err := gtk.LabelNew("")
+	mustOK(err)
+	dot.SetMarkup(`<span foreground="#4176e6">●</span>`)
+	dot.SetXAlign(0)
+	dot.SetYAlign(0)
+	dot.SetMarginTop(2)
+	content, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 6)
+	mustOK(err)
+	content.SetHExpand(true)
+	row, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 10)
+	mustOK(err)
+	row.PackStart(dot, false, false, 0)
+	row.PackStart(content, true, true, 0)
+	styleClass(row, "dsh-assistant")
+	g.history.PackStart(row, false, false, 0)
+	return row, content
+}
+
+// addAssistantBlock 以助手样式显示一条历史消息。
+func (g *desktopUI) addAssistantBlock(title, text, reasoning string) {
+	row, content := g.addAssistantRow()
+	header, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 6)
+	heading := newHeading(title)
+	styleClass(heading, "dsh-secondary")
+	copyButton, err := gtk.ButtonNewWithLabel(g.tr("复制"))
+	mustOK(err)
+	styleClass(copyButton, "dsh-ghost")
+	styleClass(copyButton, "dsh-copy")
+	copyButton.Connect("clicked", func() { g.copyToClipboard(text) })
+	header.PackStart(heading, false, false, 0)
+	header.PackEnd(copyButton, false, false, 0)
+	content.PackStart(header, false, false, 0)
+	if reasoning != "" {
+		expander, err := gtk.ExpanderNew(g.tr("思考过程"))
+		mustOK(err)
+		expander.SetExpanded(false)
+		expander.Add(newWrappedLabel(reasoning))
+		content.PackStart(expander, false, false, 0)
+	}
+	content.PackStart(newWrappedLabel(text), false, false, 0)
+	row.ShowAll()
+	g.followOutput()
+}
+
+// addToolCard 以圆角卡片显示工具调用或工具结果。
+func (g *desktopUI) addToolCard(title, text string) {
+	card, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 4)
+	mustOK(err)
+	header, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 6)
+	heading := newHeading(title)
+	styleClass(heading, "dsh-card-title")
+	copyButton, err := gtk.ButtonNewWithLabel(g.tr("复制"))
+	mustOK(err)
+	styleClass(copyButton, "dsh-ghost")
+	styleClass(copyButton, "dsh-copy")
+	copyButton.Connect("clicked", func() { g.copyToClipboard(text) })
+	header.PackStart(heading, true, true, 0)
+	header.PackEnd(copyButton, false, false, 0)
+	card.PackStart(header, false, false, 0)
+	card.PackStart(newWrappedLabel(text), false, false, 0)
+	styleClass(card, "dsh-card")
+	row, _ := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
+	row.SetMarginStart(20)
+	row.PackStart(card, true, true, 0)
+	g.history.PackStart(row, false, false, 0)
+	row.ShowAll()
+	g.followOutput()
+}
+
+// addMessageCard 在历史区追加一张独立消息卡片，用于无角色归属的提示。
+func (g *desktopUI) addMessageCard(title, text string) {
+	g.addToolCard(title, text)
+}
+
+// addReasoning 追加可折叠的 reasoning 文本。
+func (g *desktopUI) addReasoning(text string) {
+	expander, err := gtk.ExpanderNew(g.tr("思考过程"))
+	mustOK(err)
+	expander.SetExpanded(false)
+	expander.Add(newWrappedLabel(text))
+	styleClass(expander, "dsh-thought")
+	g.history.PackStart(expander, false, false, 0)
+	expander.ShowAll()
+}
+
+// copyToClipboard 把文本写入系统剪贴板。
+func (g *desktopUI) copyToClipboard(text string) {
+	atom := gdk.GdkAtomIntern("CLIPBOARD", false)
+	clipboard, err := gtk.ClipboardGet(atom)
+	if err != nil {
+		return
+	}
+	clipboard.SetText(text)
 }
 
 func (g *desktopUI) addAssistantResponse() *responseView {
-	answer := wrappedLabel(g.tr("正在生成…"))
-	reasoning := wrappedLabel("")
-	reasoningPanel := widget.NewCard("", "", reasoning)
-	reasoningPanel.Hide()
-	heading := widget.NewLabelWithStyle(g.tr("助手"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	heading.SizeName = theme.SizeNameSubHeadingText
-	copyButton := widget.NewButtonWithIcon(g.tr("复制"), theme.ContentCopyIcon(), func() {
-		g.window.Clipboard().SetContent(answer.Text)
-	})
-	content := container.NewVBox(
-		container.NewBorder(nil, nil, nil, copyButton, heading),
-		reasoningPanel,
-		answer,
-	)
-	g.history.Add(widget.NewCard("", "", content))
+	row, content := g.addAssistantRow()
+	heading := newHeading(g.tr("助手"))
+	styleClass(heading, "dsh-secondary")
+	view := &responseView{}
+	copyButton, err := gtk.ButtonNewWithLabel(g.tr("复制"))
+	mustOK(err)
+	styleClass(copyButton, "dsh-ghost")
+	styleClass(copyButton, "dsh-copy")
+	copyButton.Connect("clicked", func() { g.copyToClipboard(view.answerText) })
+	headRow, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 6)
+	mustOK(err)
+	headRow.PackStart(heading, false, false, 0)
+	headRow.PackEnd(copyButton, false, false, 0)
+	content.PackStart(headRow, false, false, 0)
+
+	reasoning := newWrappedLabel("")
+	expander, err := gtk.ExpanderNew(g.tr("思考过程"))
+	mustOK(err)
+	expander.SetExpanded(false)
+	expander.Add(reasoning)
+	styleClass(expander, "dsh-thought")
+	content.PackStart(expander, false, false, 0)
+
+	answer := newWrappedLabel(g.tr("正在生成…"))
+	styleClass(answer, "dsh-answer")
+	content.PackStart(answer, false, false, 0)
+
+	row.ShowAll()
+	expander.SetVisible(false)
+	view.answer, view.reasoning, view.expander = answer, reasoning, expander
 	g.followOutput()
-	return &responseView{answer: answer, reasoning: reasoning, reasoningPanel: reasoningPanel}
+	return view
 }
 
+// followOutput 在开启自动滚动时把历史区贴到底部。
+// 新内容的布局在下一帧才完成，先立即贴底一次并记下待补标志，
+// 等 adjustment 变化后由 applyFollowScroll 再补一次。
 func (g *desktopUI) followOutput() {
-	if g.autoScroll.Checked {
-		g.scroll.ScrollToBottom()
+	if !g.autoScroll.GetActive() {
+		return
+	}
+	g.scrollFollowPending = true
+	g.applyFollowScroll()
+}
+
+// applyFollowScroll 把历史区滚动位置固定到底部，并清除待补标志。
+func (g *desktopUI) applyFollowScroll() {
+	g.scrollFollowPending = false
+	adjustment := g.scroll.GetVAdjustment()
+	if adjustment == nil {
+		return
+	}
+	target := adjustment.GetUpper() - adjustment.GetPageSize()
+	if adjustment.GetValue() != target {
+		adjustment.SetValue(target)
 	}
 }
 
-// Each invocation belongs to one conversation worker. It batches chunks briefly
-// to keep the UI responsive while still rendering answer and reasoning live.
+// callbacks 的每次调用都属于一个对话 worker。
+// 它按固定间隔把累积的分片刷新到界面，保证流式输出既及时又不会每片都重绘。
 func (g *desktopUI) callbacks(ctx context.Context) controller.Callbacks {
 	var answer, reasoning strings.Builder
-	var lastFlush time.Time
-	var response *responseView // written and read only by Fyne's UI goroutine
+	var mu sync.Mutex
+	var finished bool
+	var timer glib.SourceHandle
+
 	flush := func(final bool) {
+		mu.Lock()
+		if finished && !final {
+			mu.Unlock()
+			return
+		}
 		text, thoughts := answer.String(), reasoning.String()
-		lastFlush = time.Now()
-		fyne.Do(func() {
-			view := response
-			if view == nil {
+		mu.Unlock()
+		uiThread(func() {
+			view := g.response
+			if view == nil || view.expander == nil {
 				return
 			}
 			if text != "" {
 				view.answer.SetText(text)
+				view.answerText = text
 			} else if final {
 				view.answer.SetText(g.tr("（本次响应无正文，可能包含工具调用。）"))
 			}
 			if thoughts != "" {
 				view.reasoning.SetText(thoughts)
-				view.reasoningPanel.Show()
+				view.expander.SetVisible(true)
+				view.expander.ShowAll()
+				view.expander.SetExpanded(true)
 			}
 			g.followOutput()
 		})
 	}
+
+	// schedule 在 flushInterval 后触发一次刷新；同一时刻只保留一个定时器。
+	schedule := func() {
+		mu.Lock()
+		if finished || timer != 0 {
+			mu.Unlock()
+			return
+		}
+		mu.Unlock()
+		var handle glib.SourceHandle
+		handle = glib.TimeoutAdd(uint(flushInterval/time.Millisecond), func() bool {
+			mu.Lock()
+			if timer == handle {
+				timer = 0
+			}
+			mu.Unlock()
+			flush(false)
+			return false
+		})
+		mu.Lock()
+		timer = handle
+		mu.Unlock()
+	}
+
 	return controller.Callbacks{
 		ResponseStart: func() {
+			mu.Lock()
 			answer.Reset()
 			reasoning.Reset()
-			lastFlush = time.Time{}
-			fyne.DoAndWait(func() {
+			finished = false
+			mu.Unlock()
+			uiThreadWait(func() {
 				if !g.closing && ctx.Err() == nil {
 					g.setStatus("正在生成…")
 				}
-				response = g.addAssistantResponse()
-				g.response = response
+				g.response = g.addAssistantResponse()
 			})
 		},
 		Chunk: func(chunk string, kind agent.LLMChunkContentType) {
+			mu.Lock()
 			switch kind {
 			case agent.ContentReasoning:
 				reasoning.WriteString(chunk)
 			case agent.ContentAnswer:
 				answer.WriteString(chunk)
 			}
-			if time.Since(lastFlush) >= 40*time.Millisecond {
-				flush(false)
-			}
+			mu.Unlock()
+			schedule()
 		},
-		ResponseEnd: func() { flush(true) },
-		Confirm:     g.confirmTool,
+		ResponseEnd: func() {
+			mu.Lock()
+			finished = true
+			if timer != 0 {
+				glib.SourceRemove(timer)
+				timer = 0
+			}
+			mu.Unlock()
+			flush(true)
+		},
+		Confirm: g.confirmTool,
 		ToolResult: func(request controller.ToolRequest, result string, err error) {
-			fyne.Do(func() {
+			uiThread(func() {
 				if err != nil {
-					g.addMessage(g.trf("工具出错 · %s", request.Name), result+"\n"+err.Error())
+					g.addToolCard(g.trf("工具出错: %s", request.Name), result+"\n"+err.Error())
 				} else {
 					if result == "" {
 						result = g.tr("工具未提供展示文本；模型收到的结果会写入会话。")
 					}
-					g.addMessage(g.trf("工具结果 · %s", request.Name), result)
+					g.addToolCard(g.trf("工具结果: %s", request.Name), result)
 				}
 			})
 		},
 	}
 }
 
-// toolCallText renders the confirmation body. It is rebuilt from the request so
-// applyLanguage can re-render it without keeping a translated copy around.
+// toolCallText 渲染确认正文。它从请求重建，这样语言切换时无需保留翻译副本。
 func (g *desktopUI) toolCallText(request controller.ToolRequest) string {
 	arguments := request.Arguments
 	var formatted bytes.Buffer
@@ -156,15 +347,15 @@ func (g *desktopUI) toolCallText(request controller.ToolRequest) string {
 
 func (g *desktopUI) confirmTool(ctx context.Context, request controller.ToolRequest) bool {
 	reply := make(chan bool, 1)
-	fyne.Do(func() {
+	uiThread(func() {
 		if ctx.Err() != nil || g.closing {
 			return
 		}
 		text := g.toolCallText(request)
-		g.addMessage(g.trf("工具调用 · %s", request.Name), text)
+		g.addToolCard(g.trf("工具调用: %s", request.Name), text)
 		g.pending = &pendingTool{request: request, reply: reply}
 		g.confirmText.SetText(text)
-		g.confirmation.Show()
+		g.confirmation.ShowAll()
 		g.setStatus("等待工具确认；也可以点击“停止”取消本轮")
 	})
 	select {
@@ -182,13 +373,13 @@ func (g *desktopUI) answerTool(allow bool) {
 	}
 	g.clearConfirmation()
 	if allow {
-		g.addMessage(g.tr("已允许执行"), pending.request.Name)
+		g.addToolCard(g.tr("已允许执行"), pending.request.Name)
 		g.setStatus("正在执行工具：%s", pending.request.Name)
 	} else {
-		g.addMessage(g.tr("已拒绝执行"), pending.request.Name)
+		g.addToolCard(g.tr("已拒绝执行"), pending.request.Name)
 		g.setStatus("已拒绝本次工具调用，模型将继续处理…")
 	}
-	// Never block the event loop, even if the worker has just been cancelled.
+	// 即使 worker 刚被取消，也绝不阻塞事件循环。
 	select {
 	case pending.reply <- allow:
 	default:
@@ -197,5 +388,5 @@ func (g *desktopUI) answerTool(allow bool) {
 
 func (g *desktopUI) clearConfirmation() {
 	g.pending = nil
-	g.confirmation.Hide()
+	g.confirmation.SetVisible(false)
 }

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"qmicode-go/app/config"
 	coresess "qmicode-go/codelib/session"
@@ -24,16 +26,37 @@ func SaveSession(conf config.Config, sess *coresess.LLMSession) error {
 	return err
 }
 
+// ListSessions 返回会话目录中全部会话的名称，按对应 json 文件的修改时间
+// 降序排列，最近修改的会话排在最前面。Stat 失败的文件按零时间处理，排在最后。
 func ListSessions(conf config.Config) ([]string, error) {
 	files, err := os.ReadDir(conf.GetSessionDirPath())
 	if err != nil {
 		return nil, err
 	}
-	var sessions []string
+	type sessionFile struct {
+		name    string
+		modTime time.Time
+	}
+	sessionFiles := make([]sessionFile, 0, len(files))
 	for _, file := range files {
-		if !file.IsDir() && filepath.Ext(file.Name()) == ".json" {
-			sessions = append(sessions, strings.TrimSuffix(file.Name(), ".json"))
+		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
+			continue
 		}
+		var modTime time.Time
+		if info, statErr := file.Info(); statErr == nil {
+			modTime = info.ModTime()
+		}
+		sessionFiles = append(sessionFiles, sessionFile{
+			name:    strings.TrimSuffix(file.Name(), ".json"),
+			modTime: modTime,
+		})
+	}
+	sort.SliceStable(sessionFiles, func(i, j int) bool {
+		return sessionFiles[i].modTime.After(sessionFiles[j].modTime)
+	})
+	sessions := make([]string, 0, len(sessionFiles))
+	for _, file := range sessionFiles {
+		sessions = append(sessions, file.name)
 	}
 	return sessions, nil
 

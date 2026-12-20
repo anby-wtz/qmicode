@@ -79,7 +79,7 @@ func TestTrFallsBackToChineseAndTranslatesInEnglish(t *testing.T) {
 
 func TestTrfKeepsArguments(t *testing.T) {
 	english := englishUI()
-	if got := english.trf("Agent · %s    模型 · %s    用量 · %d tokens", "a", "m", 42); got != "Agent · a    Model · m    Usage · 42 tokens" {
+	if got := english.trf("占用上下文: %d tokens", 42); got != "Context usage: 42 tokens" {
 		t.Errorf("trf = %q", got)
 	}
 	if got := english.trf("正在执行工具：%s", "shell"); got != "Running tool: shell" {
@@ -215,11 +215,11 @@ func TestMessageRulesDoNotShadowEachOther(t *testing.T) {
 func TestStatusSourceRoundTrip(t *testing.T) {
 	english := englishUI()
 	english.statusSource = statusSource{
-		text: "Agent · %s    模型 · %s    用量 · %d tokens",
-		args: []any{"a", "m", 7},
+		text: "占用上下文: %d tokens",
+		args: []any{7},
 		set:  true,
 	}
-	if got := english.trf(english.statusSource.text, english.statusSource.args...); got != "Agent · a    Model · m    Usage · 7 tokens" {
+	if got := english.trf(english.statusSource.text, english.statusSource.args...); got != "Context usage: 7 tokens" {
 		t.Errorf("status re-render = %q", got)
 	}
 

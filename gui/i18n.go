@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/dialog"
+	"github.com/gotk3/gotk3/glib"
 )
 
 const (
@@ -24,22 +23,22 @@ const (
 // to the original text instead of showing an empty label.
 var englishText = map[string]string{
 	// 顶部信息与状态
-	"Agent · —    模型 · —    用量 · 0 tokens":    "Agent · —    Model · —    Usage · 0 tokens",
-	"Agent · %s    模型 · %s    用量 · %d tokens": "Agent · %s    Model · %s    Usage · %d tokens",
 	"未配置":     "Not configured",
-	"初始化中":    "Initializing",
 	"正在加载配置…": "Loading configuration…",
 	"加载失败":    "Loading failed",
 	"加载失败；修正配置后点击“重新加载配置”":   "Loading failed. Fix the configuration and select Retry loading.",
 	"请先配置模型；点击“切换模型”添加或选择模型": "Configure a model first using Model.",
 	"请先点击“切换模型”配置模型":         "Configure a model using Model first.",
-	"就绪 · 工具调用需确认":           "Ready · tool calls require confirmation",
-	"就绪 · 工具调用自动执行":          "Ready · tool calls execute automatically",
-	"操作失败":                   "Operation failed",
+	"操作失败": "Operation failed",
 
 	// 主窗口控件
-	"自动滚动":  "Auto-scroll",
-	"输入消息…": "Type a message…",
+	"自动滚动":             "Auto-scroll",
+	"思考过程":             "Reasoning",
+	"需确认":              "Ask first",
+	"自动执行":             "Auto-run",
+	"占用上下文: %d tokens": "Context usage: %d tokens",
+	"输入消息，Enter 发送，Shift+Enter 换行": "Type a message. Enter to send, Shift+Enter for a new line.",
+	"错误":    "Error",
 	"发送":    "Send",
 	"停止":    "Stop",
 	"保存":    "Save",
@@ -52,8 +51,6 @@ var englishText = map[string]string{
 	"外观":    "Appearance",
 	"应用":    "Apply",
 	"取消":    "Cancel",
-	"加载":    "Load",
-	"新建":    "New",
 	"名称":    "Name",
 
 	// 工具调用确认
@@ -69,30 +66,28 @@ var englishText = map[string]string{
 	"正在执行工具：%s":          "Running tool: %s",
 
 	// 对话
-	"你":     "You",
 	"助手":    "Assistant",
 	"工具结果":  "Tool result",
 	"上下文摘要": "Context summary",
 	"复制":    "Copy",
 	"正在生成…": "Generating…",
-	"（本次响应无正文，可能包含工具调用。）":     "(This response has no text and may contain tool calls.)",
-	"（此消息只有 reasoning 内容）":    "(This message contains reasoning only.)",
-	"工具出错 · %s":               "Tool failed · %s",
-	"工具结果 · %s":               "Tool result · %s",
-	"工具调用 · %s":               "Tool call · %s",
+	"（本次响应无正文，可能包含工具调用。）":  "(This response has no text and may contain tool calls.)",
+	"（此消息只有 reasoning 内容）": "(This message contains reasoning only.)",
+	"工具出错: %s":             "Tool failed: %s",
+	"工具结果: %s":             "Tool result: %s",
+	"工具调用: %s":             "Tool call: %s",
 	"工具未提供展示文本；模型收到的结果会写入会话。": "The tool returned no display text; its result was added to the conversation.",
-	"（包含 %d 个附件）":             "(%d attachments)",
-	"工具调用：%s":                 "Tool calls: %s",
-	"正在请求模型…":                 "Requesting model…",
-	"本轮完成 · 已保存":              "Turn complete · saved",
-	"本轮出错":                    "Turn failed",
-	"请求出错 · 会话已保存":            "Request failed · session saved",
-	"会话保存失败":                  "Session save failed",
-	"保存失败":                    "Save failed",
-	"保存失败；请点击“保存”重试":          "Save failed. Select Save to retry.",
-	"保存失败；可点击“保存”重试":          "Save failed. Select Save to retry.",
-	"已停止":                     "Stopped",
-	"已停止 · 已保存":               "Stopped · saved",
+	"（包含 %d 个附件）":    "(%d attachments)",
+	"工具调用：%s":        "Tool calls: %s",
+	"正在请求模型…":        "Requesting model…",
+	"本轮出错":           "Turn failed",
+	"请求出错，会话已保存":     "Request failed, session saved",
+	"会话保存失败":         "Session save failed",
+	"保存失败":           "Save failed",
+	"保存失败；请点击“保存”重试": "Save failed. Select Save to retry.",
+	"保存失败；可点击“保存”重试": "Save failed. Select Save to retry.",
+	"已停止":            "Stopped",
+	"已停止，会话已保存":      "Stopped, session saved",
 	"本轮已取消；会话已按现有 Runtime 的结果保存。": "The turn was cancelled; the session was saved with the current runtime result.",
 	"会话已按现有 Runtime 的结果保存。":       "The session was saved with the current runtime result.",
 
@@ -100,7 +95,7 @@ var englishText = map[string]string{
 	"正在保存…":   "Saving…",
 	"正在保存会话…": "Saving session…",
 	"已保存":     "Saved",
-	"新会话已创建 · 上一会话已保存":   "New session created · previous session saved",
+	"新会话已创建，上一会话已保存":     "New session created, previous session saved",
 	"正在停止并保存，请等待当前任务收尾…": "Stopping and saving; waiting for the current task to finish…",
 	"正在取消任务并保存，完成后退出…":   "Cancelling and saving; the app will close when finished…",
 	"正在清理 GUI 子进程并关闭资源…": "Cleaning up GUI child processes and closing resources…",
@@ -136,10 +131,6 @@ var englishText = map[string]string{
 	"模型 ID 不能为空":      "Model ID is required",
 
 	// 会话
-	"没有已保存会话": "No saved sessions",
-	"发送一条消息后，会话会自动保存到配置目录。": "The session is saved in the configuration directory after you send a message.",
-	"加载会话":  "Load session",
-	"已保存会话": "Saved session",
 	"正在保存当前会话并加载所选会话…": "Saving the current session and loading the selected session…",
 	"会话已加载": "Session loaded",
 
@@ -295,30 +286,41 @@ func (g *desktopUI) localizeControllerStatus(status string) string {
 	return g.localizeMessage(status)
 }
 
-func (g *desktopUI) showError(err error, parent fyne.Window) {
-	dialog.ShowError(g.localizeError(err), parent)
-}
-
-// applyLanguage re-renders every string the window owns. Views that hold
-// rendered text (history, pending confirmation) are rebuilt from source data so
-// no stale language survives a switch.
+// applyLanguage 用当前语言重绘窗口拥有的所有文案。
+// 持有已渲染文本的视图（历史、待确认的工具调用）从源数据重建，
+// 避免语言切换后残留旧语言。
 func (g *desktopUI) applyLanguage() {
-	g.input.SetPlaceHolder(g.tr("输入消息…"))
-	g.autoScroll.Text = g.tr("自动滚动")
-	g.autoScroll.Refresh()
-	g.send.SetText(g.tr("发送"))
-	g.stop.SetText(g.tr("停止"))
-	g.save.SetText(g.tr("保存"))
-	g.newSession.SetText(g.tr("新会话"))
-	g.retry.SetText(g.tr("重试加载"))
-	g.agentButton.SetText(g.tr("Agent"))
-	g.modelButton.SetText(g.tr("模型"))
-	g.loadSessionButton.SetText(g.tr("会话"))
-	g.safetyButton.SetText(g.tr("安全"))
-	g.appearanceButton.SetText(g.tr("外观"))
-	g.allowToolButton.SetText(g.tr("允许本次执行"))
-	g.denyToolButton.SetText(g.tr("拒绝本次执行"))
-	g.confirmTitle.SetText(g.tr("工具调用确认"))
+	g.placeholder.SetLabel(g.tr("输入消息，Enter 发送，Shift+Enter 换行"))
+	g.autoScroll.SetLabel(g.tr("自动滚动"))
+	g.send.SetLabel(g.tr("发送"))
+	g.stop.SetLabel(g.tr("停止"))
+	g.save.SetLabel(g.tr("保存"))
+	g.newSession.SetLabel(g.tr("新会话"))
+	g.retry.SetLabel(g.tr("重试加载"))
+	g.agentButton.SetLabel(g.tr("Agent"))
+	g.modelButton.SetLabel(g.tr("模型"))
+	g.safetyButton.SetLabel(g.tr("安全"))
+	g.appearanceButton.SetLabel(g.tr("外观"))
+	if g.navTitles != nil {
+		for button, title := range g.navTitles {
+			switch button {
+			case g.agentButton:
+				title.SetText(g.tr("Agent"))
+			case g.modelButton:
+				title.SetText(g.tr("模型"))
+			case g.safetyButton:
+				title.SetText(g.tr("安全"))
+			case g.appearanceButton:
+				title.SetText(g.tr("外观"))
+			}
+		}
+	}
+	if g.sessionTitle != nil && g.controller != nil {
+		g.sessionTitle.SetText(g.controller.Info().SessionName)
+	}
+	g.allowToolButton.SetLabel(g.tr("允许本次执行"))
+	g.denyToolButton.SetLabel(g.tr("拒绝本次执行"))
+	g.confirmTitle.SetMarkup("<b>" + glib.MarkupEscapeText(g.tr("工具调用确认")) + "</b>")
 	if g.pending != nil {
 		g.confirmText.SetText(g.toolCallText(g.pending.request))
 	}
@@ -326,16 +328,17 @@ func (g *desktopUI) applyLanguage() {
 		g.settingsWindow.SetTitle(g.tr("GUI 设置"))
 	}
 
-	g.info.SetText(g.tr("Agent · —    模型 · —    用量 · 0 tokens"))
 	if g.controller != nil {
 		g.showInfo(g.controller.Info())
-		// Rebuilding the history replaces the live response view, so a switch
-		// during a turn is deferred until the turn settles.
+		// 重建历史会替换实时回答视图，所以本轮流式输出中的语言切换要推迟到本轮结束。
 		if g.busy {
 			g.historyPendingRedraw = true
 		} else {
 			g.displayHistory(g.controller.History())
 		}
+	} else {
+		// 控制器尚未就绪时，上下文占用标签也要按新语言重绘。
+		g.setContextUsage(0)
 	}
 	g.redrawStatus()
 }

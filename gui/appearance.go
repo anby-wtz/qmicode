@@ -2,23 +2,17 @@ package gui
 
 import (
 	"fmt"
-	"image/color"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"unicode"
 
 	appconfig "qmicode-go/app/config"
 
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/theme"
-	"fyne.io/fyne/v2/widget"
-	"github.com/go-text/typesetting/font"
-	"github.com/go-text/typesetting/fontscan"
+	"github.com/gotk3/gotk3/gdk"
+	"github.com/gotk3/gotk3/gtk"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -51,6 +45,21 @@ func defaultGUISettings() guiSettings {
 
 func guiSettingsPath() string {
 	return filepath.Join(appconfig.DefaultConfig.WorkDir, guiConfigFileName)
+}
+
+// normalizeGUISettings 在读取失败或字段非法时回退到默认值并补齐缺省字段。
+func normalizeGUISettings(settings guiSettings) guiSettings {
+	if settings.FontSize == 0 || math.IsNaN(float64(settings.FontSize)) || math.IsInf(float64(settings.FontSize), 0) ||
+		settings.FontSize < minFontSize || settings.FontSize > maxFontSize {
+		settings.FontSize = defaultFontSize
+	}
+	if !validThemeMode(settings.ThemeMode) {
+		settings.ThemeMode = themeModeLight
+	}
+	if !validLanguage(settings.Language) {
+		settings.Language = languageChinese
+	}
+	return settings
 }
 
 func loadGUISettings() (guiSettings, error) {
@@ -114,66 +123,11 @@ func validLanguage(language string) bool {
 	return language == languageChinese || language == languageEnglish
 }
 
-type appearanceTheme struct {
-	base     fyne.Theme
-	fonts    map[fyne.TextStyle]fyne.Resource
-	fontSize float32
-	mode     string
-}
-
-func (t *appearanceTheme) Color(name fyne.ThemeColorName, variant fyne.ThemeVariant) color.Color {
-	switch t.mode {
-	case themeModeLight:
-		variant = theme.VariantLight
-	case themeModeDark:
-		variant = theme.VariantDark
-	}
-	return t.base.Color(name, variant)
-}
-
-func (t *appearanceTheme) Font(style fyne.TextStyle) fyne.Resource {
-	if style.Symbol {
-		return t.base.Font(style)
-	}
-	if resource, ok := t.fonts[style]; ok && resource != nil {
-		return resource
-	}
-	if regular, ok := t.fonts[fyne.TextStyle{}]; ok && regular != nil {
-		return regular
-	}
-	return t.base.Font(style)
-}
-
-func (t *appearanceTheme) Icon(name fyne.ThemeIconName) fyne.Resource {
-	return t.base.Icon(name)
-}
-
-func (t *appearanceTheme) Size(name fyne.ThemeSizeName) float32 {
-	switch name {
-	case theme.SizeNameText, theme.SizeNameHeadingText, theme.SizeNameSubHeadingText, theme.SizeNameCaptionText:
-		baseTextSize := t.base.Size(theme.SizeNameText)
-		if baseTextSize > 0 {
-			return t.base.Size(name) * t.fontSize / baseTextSize
-		}
-	}
-	return t.base.Size(name)
-}
-
+// installedFont 是系统字体族及是否等宽。
 type installedFont struct {
-	Family          string
-	RegularPath     string
-	BoldPath        string
-	ItalicPath      string
-	BoldItalicPath  string
-	regularScore    float64
-	boldScore       float64
-	italicScore     float64
-	boldItalicScore float64
+	Family      string
+	IsMonospace bool
 }
-
-type silentFontLogger struct{}
-
-func (silentFontLogger) Printf(string, ...interface{}) {}
 
 var fontCatalogState struct {
 	once     sync.Once
@@ -182,135 +136,162 @@ var fontCatalogState struct {
 	err      error
 }
 
+// installedSystemFonts 通过 Pango 查询系统已安装字体列表，结果只查询一次。
 func installedSystemFonts() ([]installedFont, error) {
 	fontCatalogState.once.Do(func() {
-		footprints, err := fontscan.SystemFonts(silentFontLogger{}, "")
+		families, err := systemFontFamilies()
 		if err != nil {
 			fontCatalogState.err = err
 			return
 		}
-
-		records := make(map[string]*installedFont)
-		for _, footprint := range footprints {
-			family := footprint.Family
-			ext := strings.ToLower(filepath.Ext(footprint.Location.File))
-			if family == "" || (ext != ".ttf" && ext != ".otf") {
-				continue
-			}
-			record := records[family]
-			if record == nil {
-				record = &installedFont{
-					Family:          family,
-					regularScore:    math.Inf(1),
-					boldScore:       math.Inf(1),
-					italicScore:     math.Inf(1),
-					boldItalicScore: math.Inf(1),
-				}
-				records[family] = record
-			}
-
-			path := footprint.Location.File
-			aspect := footprint.Aspect
-			if aspect.Style == font.StyleItalic {
-				if aspect.Weight >= font.WeightSemibold {
-					setFontCandidate(&record.BoldItalicPath, &record.boldItalicScore, path, aspect, font.StyleItalic, font.WeightBold)
-				} else {
-					setFontCandidate(&record.ItalicPath, &record.italicScore, path, aspect, font.StyleItalic, font.WeightNormal)
-				}
-			} else if aspect.Weight >= font.WeightSemibold {
-				setFontCandidate(&record.BoldPath, &record.boldScore, path, aspect, font.StyleNormal, font.WeightBold)
-			} else {
-				setFontCandidate(&record.RegularPath, &record.regularScore, path, aspect, font.StyleNormal, font.WeightNormal)
-			}
+		byFamily := make(map[string]installedFont, len(families))
+		fonts := make([]installedFont, 0, len(families))
+		for _, family := range families {
+			record := installedFont{Family: family}
+			byFamily[family] = record
+			fonts = append(fonts, record)
 		}
-
-		fontCatalogState.byFamily = make(map[string]installedFont)
-		for _, record := range records {
-			if record.RegularPath == "" {
-				continue
-			}
-			fontCatalogState.fonts = append(fontCatalogState.fonts, *record)
-			fontCatalogState.byFamily[record.Family] = *record
-		}
-		sort.Slice(fontCatalogState.fonts, func(i, j int) bool {
-			return fontCatalogState.fonts[i].Family < fontCatalogState.fonts[j].Family
-		})
+		sort.Slice(fonts, func(i, j int) bool { return fonts[i].Family < fonts[j].Family })
+		fontCatalogState.fonts = fonts
+		fontCatalogState.byFamily = byFamily
 	})
 	return fontCatalogState.fonts, fontCatalogState.err
 }
 
-func setFontCandidate(path *string, currentScore *float64, candidatePath string, aspect font.Aspect, style font.Style, weight font.Weight) {
-	score := math.Abs(float64(aspect.Weight - weight))
-	if aspect.Style != style {
-		score += 10000
+// buildThemeCSS 拼出当前主题的 CSS。mode 决定配色，字体族和字号按 Pango 的
+// 点值换算：GTK 的 pt 与 Pango 的 point size 一致，直接使用设置值。
+func buildThemeCSS(settings guiSettings) string {
+	var builder strings.Builder
+	builder.WriteString(themeCSS(settings.ThemeMode))
+
+	family := ""
+	if settings.FontFamily != "" {
+		family = settings.FontFamily
 	}
-	if score < *currentScore {
-		*path = candidatePath
-		*currentScore = score
+	size := settings.FontSize
+	if size <= 0 {
+		size = defaultFontSize
 	}
+	if family != "" {
+		fmt.Fprintf(&builder, "\n* { font-family: \"%s\"; }\n", escapeCSSString(family))
+	}
+	fmt.Fprintf(&builder, "window, label, button, entry, textview, combobox, scale, checkbutton { font-size: %.0fpt; }\n", size)
+	if family != "" {
+		fmt.Fprintf(&builder, "textview text, entry { font-family: \"%s\"; }\n", escapeCSSString(family))
+	}
+	return builder.String()
 }
 
-func buildAppearanceTheme(settings guiSettings) (fyne.Theme, error) {
+// escapeCSSString 转义 CSS 字符串中的双引号和反斜杠。
+func escapeCSSString(value string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	return replacer.Replace(value)
+}
+
+// themeCSS 返回当前主题模式使用的 DSH 调色板样式。
+// 跟随系统时按当前 GTK 主题的明暗检测结果选择浅色或深色。
+func themeCSS(mode string) string {
+	if mode == themeModeSystem {
+		mode = detectSystemThemeMode()
+	}
+	if mode == themeModeDark {
+		return paletteCSS(darkPalette())
+	}
+	return paletteCSS(lightPalette())
+}
+
+// detectSystemThemeMode 读取桌面主题偏好，无法判断时返回浅色。
+func detectSystemThemeMode() string {
+	settings, err := gtk.SettingsGetDefault()
+	if err != nil || settings == nil {
+		return themeModeLight
+	}
+	name, _ := settings.GetProperty("gtk-theme-name")
+	if name != nil {
+		lowered := strings.ToLower(fmt.Sprintf("%v", name))
+		if strings.Contains(lowered, "dark") {
+			return themeModeDark
+		}
+	}
+	if prefer, _ := settings.GetProperty("gtk-application-prefer-dark-theme"); prefer != nil {
+		if value, ok := prefer.(bool); ok && value {
+			return themeModeDark
+		}
+	}
+	return themeModeLight
+}
+
+// applyAppearance 依据当前设置重建 CSS 并安装为屏幕级样式。
+func (g *desktopUI) applyAppearance() error {
+	settings := g.guiSettings
 	if math.IsNaN(float64(settings.FontSize)) || math.IsInf(float64(settings.FontSize), 0) || settings.FontSize < minFontSize || settings.FontSize > maxFontSize {
-		return nil, fmt.Errorf("GUI 字号必须在 %.0f 到 %.0f 之间", minFontSize, maxFontSize)
+		return fmt.Errorf("GUI 字号必须在 %.0f 到 %.0f 之间", minFontSize, maxFontSize)
 	}
 	if !validThemeMode(settings.ThemeMode) {
-		return nil, fmt.Errorf("未知 GUI 主题模式 %q", settings.ThemeMode)
+		return fmt.Errorf("未知 GUI 主题模式 %q", settings.ThemeMode)
 	}
-
-	base := theme.DefaultTheme()
-	fonts := make(map[fyne.TextStyle]fyne.Resource)
 	if settings.FontFamily != "" {
-		if _, err := installedSystemFonts(); err != nil {
-			return nil, fmt.Errorf("读取系统字体列表失败：%w", err)
-		}
-		selected, ok := fontCatalogState.byFamily[settings.FontFamily]
-		if !ok {
-			return nil, fmt.Errorf("系统中未找到字体 %q", settings.FontFamily)
-		}
-		regular, err := loadFontResource(selected.RegularPath)
+		fonts, err := installedSystemFonts()
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("读取系统字体列表失败：%w", err)
 		}
-		fonts[fyne.TextStyle{}] = regular
-		for _, item := range []struct {
-			style fyne.TextStyle
-			path  string
-		}{
-			{style: fyne.TextStyle{Bold: true}, path: selected.BoldPath},
-			{style: fyne.TextStyle{Italic: true}, path: selected.ItalicPath},
-			{style: fyne.TextStyle{Bold: true, Italic: true}, path: selected.BoldItalicPath},
-		} {
-			fonts[item.style] = regular
-			if item.path == "" {
-				continue
-			}
-			if resource, err := loadFontResource(item.path); err == nil {
-				fonts[item.style] = resource
-			}
+		if resolved, found := resolveFontFamily(fonts, settings.FontFamily); found {
+			settings.FontFamily = resolved
+			g.guiSettings.FontFamily = resolved
+		} else {
+			return fmt.Errorf("系统中未找到字体 %q", settings.FontFamily)
 		}
 	}
 
-	return &appearanceTheme{
-		base:     base,
-		fonts:    fonts,
-		fontSize: settings.FontSize,
-		mode:     settings.ThemeMode,
-	}, nil
-}
-
-func loadFontResource(path string) (fyne.Resource, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext != ".ttf" && ext != ".otf" {
-		return nil, fmt.Errorf("系统字体文件类型 %q 目前不受支持", ext)
-	}
-	resource, err := fyne.LoadResourceFromPath(path)
+	screen, err := gdk.ScreenGetDefault()
 	if err != nil {
-		return nil, fmt.Errorf("读取系统字体文件 %q 失败：%w", path, err)
+		return err
 	}
-	return resource, nil
+	provider, err := gtk.CssProviderNew()
+	if err != nil {
+		return err
+	}
+	if err := provider.LoadFromData(buildThemeCSS(settings)); err != nil {
+		return err
+	}
+	if g.cssProvider != nil {
+		gtk.RemoveProviderForScreen(screen, g.cssProvider)
+	}
+	gtk.AddProviderForScreen(screen, provider, uint(gtk.STYLE_PROVIDER_PRIORITY_USER))
+	g.cssProvider = provider
+	return nil
 }
 
+// normalizeFontName 把字体名按大小写和空白归一化，用于和旧配置里的写法兼容。
+func normalizeFontName(family string) string {
+	var builder strings.Builder
+	for _, r := range family {
+		if r == ' ' || r == '\t' || r == '_' || r == '-' {
+			continue
+		}
+		builder.WriteRune(r)
+	}
+	return strings.ToLower(builder.String())
+}
+
+// resolveFontFamily 在已安装字体中查找与配置值对应的字体族。
+// 先做精确匹配，再按归一化名称匹配，兼容旧配置里的大小写和空格差异。
+func resolveFontFamily(catalog []installedFont, family string) (string, bool) {
+	for _, installed := range catalog {
+		if installed.Family == family {
+			return installed.Family, true
+		}
+	}
+	normalized := normalizeFontName(family)
+	for _, installed := range catalog {
+		if normalizeFontName(installed.Family) == normalized {
+			return installed.Family, true
+		}
+	}
+	return "", false
+}
+
+// displayFontFamily 把字体族名显示为更友好的大小写形式。
 func displayFontFamily(family string) string {
 	words := strings.Fields(family)
 	for i, word := range words {
@@ -322,7 +303,7 @@ func displayFontFamily(family string) string {
 			words[i] = strings.ToUpper(word)
 			continue
 		}
-		runes[0] = unicode.ToUpper(runes[0])
+		runes[0] = []rune(strings.ToUpper(string(runes[0])))[0]
 		words[i] = string(runes)
 	}
 	return strings.Join(words, " ")
@@ -352,117 +333,176 @@ func themeModeValue(option string, g *desktopUI) string {
 
 func (g *desktopUI) openSettings() {
 	if g.settingsWindow != nil {
-		g.settingsWindow.RequestFocus()
+		g.settingsWindow.Present()
 		return
 	}
-	settingsWindow := g.app.NewWindow(g.tr("GUI 设置"))
-	g.settingsWindow = settingsWindow
-	settingsWindow.SetOnClosed(func() {
-		if g.settingsWindow == settingsWindow {
-			g.settingsWindow = nil
-		}
+	settingsWindow, err := gtk.WindowNew(gtk.WINDOW_TOPLEVEL)
+	mustOK(err)
+	settingsWindow.SetTitle(g.tr("GUI 设置"))
+	settingsWindow.SetDefaultSize(640, 400)
+	settingsWindow.SetTransientFor(g.window)
+	settingsWindow.SetDestroyWithParent(true)
+	settingsWindow.Connect("delete-event", func(*gtk.Window, *gdk.Event) bool {
+		g.settingsWindow = nil
+		return false
 	})
+	g.settingsWindow = settingsWindow
 
 	fontFamily := g.guiSettings.FontFamily
 	defaultFontOption := g.tr(fontOptionDefault)
-	fontOptions := make(map[string]string)
-	fontSelect := widget.NewSelect(nil, func(option string) {
-		fontFamily = fontOptions[option]
-	})
-	fontSelect.Disable()
-	fontStatus := widget.NewLabel(g.tr("正在读取系统已安装字体列表…"))
+	fontOptions := map[string]string{defaultFontOption: ""}
+	fontSelect, err := gtk.ComboBoxTextNew()
+	mustOK(err)
+	fontSelect.Append("", defaultFontOption)
+	fontSelect.SetActiveID("")
+	fontSelect.SetSensitive(false)
+	fontStatus, err := gtk.LabelNew(g.tr("正在读取系统已安装字体列表…"))
+	mustOK(err)
+	fontStatus.SetXAlign(0)
+	fontStatus.SetLineWrap(true)
 
 	themeMode := g.guiSettings.ThemeMode
-	themeSelect := widget.NewSelect([]string{g.tr("浅色"), g.tr("深色"), g.tr("跟随系统")}, func(option string) {
-		themeMode = themeModeValue(option, g)
-	})
-	themeSelect.SetSelected(themeModeOption(themeMode, g))
-	language := g.guiSettings.Language
-	languageSelect := widget.NewSelect([]string{"简体中文", "English"}, func(option string) {
-		language = languageValue(option)
-	})
-	languageSelect.SetSelected(languageDisplay(language))
-
-	size := widget.NewSlider(float64(minFontSize), float64(maxFontSize))
-	size.Step = 1
-	size.Value = float64(g.guiSettings.FontSize)
-	sizeLabel := widget.NewLabel(fmt.Sprintf("%.0f", size.Value))
-	size.OnChanged = func(value float64) {
-		sizeLabel.SetText(fmt.Sprintf("%.0f", value))
+	themeSelect, err := gtk.ComboBoxTextNew()
+	mustOK(err)
+	themeOptions := []string{g.tr("浅色"), g.tr("深色"), g.tr("跟随系统")}
+	for index, option := range themeOptions {
+		themeSelect.Append(fmt.Sprintf("theme%d", index), option)
 	}
+	themeSelect.SetActiveID(themeModeID(themeMode))
+	themeSelect.Connect("changed", func(combo *gtk.ComboBoxText) {
+		themeMode = themeModeFromID(combo.GetActiveID())
+	})
 
-	form := widget.NewForm(
-		widget.NewFormItem(g.tr("系统字体"), container.NewVBox(fontSelect, fontStatus)),
-		widget.NewFormItem(g.tr("字号（10–32）"), container.NewVBox(size, sizeLabel)),
-		widget.NewFormItem(g.tr("背景主题"), themeSelect),
-		widget.NewFormItem(g.tr("界面语言"), languageSelect),
-	)
+	language := g.guiSettings.Language
+	languageSelect, err := gtk.ComboBoxTextNew()
+	mustOK(err)
+	languageSelect.Append("zh-CN", "简体中文")
+	languageSelect.Append("en-US", "English")
+	languageSelect.SetActiveID(language)
+	languageSelect.Connect("changed", func(combo *gtk.ComboBoxText) {
+		if id := combo.GetActiveID(); id != "" {
+			language = id
+		}
+	})
 
-	cancel := widget.NewButton(g.tr("取消"), settingsWindow.Close)
-	apply := widget.NewButton(g.tr("保存并应用"), func() {
-		settings := guiSettings{
+	sizeScale, err := gtk.ScaleNewWithRange(gtk.ORIENTATION_HORIZONTAL, float64(minFontSize), float64(maxFontSize), 1)
+	mustOK(err)
+	sizeScale.SetValue(float64(g.guiSettings.FontSize))
+	sizeLabel, err := gtk.LabelNew(fmt.Sprintf("%.0f", g.guiSettings.FontSize))
+	mustOK(err)
+	sizeScale.Connect("value-changed", func(scale *gtk.Scale) {
+		sizeLabel.SetText(fmt.Sprintf("%.0f", math.Round(scale.GetValue())))
+	})
+
+	grid, err := gtk.GridNew()
+	mustOK(err)
+	grid.SetRowSpacing(10)
+	grid.SetColumnSpacing(12)
+
+	fontBox, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 4)
+	mustOK(err)
+	fontBox.PackStart(fontSelect, false, false, 0)
+	fontBox.PackStart(fontStatus, false, false, 0)
+	sizeBox, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	mustOK(err)
+	sizeBox.PackStart(sizeScale, true, true, 0)
+	sizeBox.PackStart(sizeLabel, false, false, 0)
+
+	formRow(grid, 0, g.tr("系统字体"), fontBox)
+	formRow(grid, 1, g.tr("字号（10–32）"), sizeBox)
+	formRow(grid, 2, g.tr("背景主题"), themeSelect)
+	formRow(grid, 3, g.tr("界面语言"), languageSelect)
+
+	card, err := gtk.FrameNew("")
+	mustOK(err)
+	card.SetBorderWidth(12)
+	card.Add(grid)
+
+	header, err := gtk.LabelNew(g.tr("选择系统已安装字体；设置会立即应用并保存供下次启动使用。"))
+	mustOK(err)
+	header.SetXAlign(0)
+	header.SetLineWrap(true)
+
+	cancelButton, err := gtk.ButtonNewWithLabel(g.tr("取消"))
+	mustOK(err)
+	cancelButton.Connect("clicked", func() { settingsWindow.Close() })
+	applyButton, err := gtk.ButtonNewWithLabel(g.tr("保存并应用"))
+	mustOK(err)
+	applyButton.SetSensitive(false)
+	applyButton.Connect("clicked", func() {
+		next := guiSettings{
 			FontFamily: fontFamily,
-			FontSize:   float32(math.Round(size.Value)),
+			FontSize:   float32(math.Round(sizeScale.GetValue())),
 			ThemeMode:  themeMode,
 			Language:   language,
 		}
-		if fontFamily != "" {
-			if _, err := installedSystemFonts(); err != nil {
+		if next.FontFamily != "" {
+			fonts, err := installedSystemFonts()
+			if err != nil {
 				g.showError(fmt.Errorf("读取系统字体列表失败：%w", err), settingsWindow)
 				return
 			}
-			if _, ok := fontCatalogState.byFamily[fontFamily]; !ok {
-				g.showError(fmt.Errorf("系统中未找到字体 %q", fontFamily), settingsWindow)
+			if resolved, found := resolveFontFamily(fonts, next.FontFamily); found {
+				next.FontFamily = resolved
+			} else {
+				g.showError(fmt.Errorf("系统中未找到字体 %q", next.FontFamily), settingsWindow)
 				return
 			}
 		}
-		appearance, err := buildAppearanceTheme(settings)
-		if err != nil {
+		previous := g.guiSettings
+		g.guiSettings = next
+		if err := g.applyAppearance(); err != nil {
+			g.guiSettings = previous
 			g.showError(err, settingsWindow)
 			return
 		}
-		if err := saveGUISettings(settings); err != nil {
+		if err := saveGUISettings(next); err != nil {
 			g.showError(fmt.Errorf("保存 %s 失败：%w", guiSettingsPath(), err), settingsWindow)
 			return
 		}
-		g.app.Settings().SetTheme(appearance)
-		g.guiSettings = settings
 		g.applyLanguage()
 		g.setStatus("GUI 设置已保存并应用")
 		settingsWindow.Close()
 	})
-	apply.Disable()
-	apply.Importance = widget.HighImportance
 
-	settingsWindow.SetContent(container.NewBorder(
-		widget.NewLabel(g.tr("选择系统已安装字体；设置会立即应用并保存供下次启动使用。")),
-		container.NewHBox(cancel, apply),
-		nil,
-		nil,
-		form,
-	))
-	settingsWindow.Resize(fyne.NewSize(640, 400))
-	settingsWindow.Show()
+	buttonRow, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 8)
+	mustOK(err)
+	buttonRow.PackEnd(cancelButton, false, false, 0)
+	buttonRow.PackEnd(applyButton, false, false, 0)
+
+	content, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 10)
+	mustOK(err)
+	content.SetBorderWidth(12)
+	content.PackStart(header, false, false, 0)
+	content.PackStart(card, true, true, 0)
+	content.PackStart(buttonRow, false, false, 0)
+	settingsWindow.Add(content)
+	settingsWindow.ShowAll()
 
 	go func() {
 		fonts, err := installedSystemFonts()
-		fyne.Do(func() {
+		uiThread(func() {
 			if g.settingsWindow != settingsWindow {
 				return
 			}
+			fontSelect.RemoveAll()
 			fontOptions = map[string]string{defaultFontOption: ""}
-			options := []string{defaultFontOption}
-			selectedOption := defaultFontOption
+			fontSelect.Append("", defaultFontOption)
+			selectedID := ""
 			foundSelected := fontFamily == ""
 			for _, installed := range fonts {
 				option := displayFontFamily(installed.Family)
 				fontOptions[option] = installed.Family
-				options = append(options, option)
+				fontSelect.Append(installed.Family, option)
 				if installed.Family == fontFamily {
-					selectedOption = option
+					selectedID = installed.Family
 					foundSelected = true
 				}
 			}
+			fontSelect.Connect("changed", func(combo *gtk.ComboBoxText) {
+				fontFamily = fontOptions[combo.GetActiveText()]
+			})
+			fontSelect.SetActiveID(selectedID)
 			if err != nil {
 				fontFamily = ""
 				fontStatus.SetText(g.trf("读取字体列表失败：%s", g.localizeError(err).Error()))
@@ -472,10 +512,32 @@ func (g *desktopUI) openSettings() {
 			} else {
 				fontStatus.SetText(g.trf("找到 %d 个可用的系统字体", len(fonts)))
 			}
-			fontSelect.SetOptions(options)
-			fontSelect.SetSelected(selectedOption)
-			fontSelect.Enable()
-			apply.Enable()
+			fontSelect.SetSensitive(true)
+			applyButton.SetSensitive(true)
 		})
 	}()
+}
+
+// themeModeID 把主题模式映射为下拉框的 ID。
+func themeModeID(mode string) string {
+	switch mode {
+	case themeModeDark:
+		return "theme1"
+	case themeModeSystem:
+		return "theme2"
+	default:
+		return "theme0"
+	}
+}
+
+// themeModeFromID 把下拉框的 ID 映射回主题模式。
+func themeModeFromID(id string) string {
+	switch id {
+	case "theme1":
+		return themeModeDark
+	case "theme2":
+		return themeModeSystem
+	default:
+		return themeModeLight
+	}
 }
