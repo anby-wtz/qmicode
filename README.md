@@ -2,7 +2,57 @@
 
 ## 1. 快速开始
 
-TODO
+克隆仓库后，需要进行编译：
+
+```bash
+go build -o qmicode
+```
+
+然后将当前目录设置为`PATH`环境变量，即可使用：
+
+Linux/MacOS:
+
+```bash
+echo "export PATH=$PATH:$(pwd)" >> ~/.bashrc
+source ~/.bashrc
+```
+
+Windows:
+
+搜索环境变量，进入环境变量设置界面，将当前目录添加到PATH中。
+
+第一次运行前，应当运行如下命令安装通用Agent：
+
+```bash
+qmicode install
+```
+
+然后进入qmicode shell：
+
+```bash
+qmicode
+```
+
+将会看到：
+
+```plain
+$ qmicode 
+Load Default Model Failed: no default model set. Please Set You Model By `/setmodel`
+Load Default Safe Config Failed: no default safe config set.
+Real Environment and Need Confirm Tool Call will be Set.
+
+(Agent: general, Model: , Usage: 0) > 
+```
+
+通过`/setmodel`命令设置模型，输入`/setmodel`，会出现交互式设置界面。按照提示输入模型名称、BaseURL、API Key和模型ID等信息即可设置完成。
+
+如果需要，可以通过`/setsafe`设置安全配置，以限制Agent的危险操作。目前可以决定是否在工具调用前询问。输入`/setsafe`，同样会出现交互式设置界面。按照提示输入是否需要在工具调用前询问即可设置完成。
+
+设置模型完成后，可以输入提示词，让AI进行操作。需要注意的是，目前shell模式下，提示词需要在单行内结束，暂不支持换行，且不能以`/`开头，否则会被识别为命令而无法发送给AI。
+
+在QmiCode中，Usage显示代表的是上下文用量，而不是整个会话以来的总用量。用户需要根据模型实际支持上下文长度大小进行手动压缩。压缩命令为`/compact`
+
+可以通过`/rensess`重命名会话、`/newsess`新建会话、`/lssess`列出所有会话、`/lsess`加载会话等，其他斜杠命令见第4章。需要注意的是，由于Windows文件名的特性，在Windows上使用时，必须重命名每个需要的会话，且不能保留空格。否则将保存失败。
 
 ## 2. 介绍
 
@@ -10,280 +60,211 @@ TODO
 
 - 多由脚本语言编写，启动和使用时开销大；
 - 工具耦合在框架中，无法方便的管理；
-- 系统提示词无法有效管理；
 - 对LLM的要求往往写在一个Markdown文件中，无法分别放置；
+- 框架配置耦合在项目工作目录；
 - 花里胡哨的功能太多，反而影响核心功能；
 
-QmiCode旨在解决这些问题。它使用Go语言编写，启动和运行时开销小；工具以lua脚本方式动态加载，便于管理。没有花里胡哨的功能。
+QmiCode旨在解决这些问题。它使用Go语言编写，启动和运行时开销小；工具以Lua脚本方式动态加载，便于管理。没有花里胡哨的功能。
 
-QmiCode提供一套cli和一套WebUI界面，便于使用。
+QmiCode提供一套简单的shell命令行和一套GUI桌面界面，便于使用。
 
-## 3. 项目概述
+QmiCode的关键哲学在于：
 
-TODO
+- 框架配置与项目工作目录分离；
+- 系统提示词、工具定义等上下文资源高度可插拔。
 
-## 4. 核心概念
+### 2.1 框架配置与项目工作目录分离
 
-项目主要分为6个核心概念：
+主流的Agent框架将配置文件放在项目工作目录中，例如`.claude`、`.codex`、`.opencode`等。这带来了项目配置耦合、仓库不干净的问题。仓库的目的是存放项目代码，而不是配置信息。
 
-1. Agent：定义了模型上下文的系统提示词和工具（见agent包）
-2. AgentRuntime：定义了模型的运行时环境，例如OpenAIRuntime（见agent包）
-2. LLMSession：一次对话的上下文（见session包）
-3. LLMTool：模型可用的工具（见tool包）
-4. ModelConfig: 模型的配置，包括BaseURL、APIKEY等（见modelconfig包）
-5. Safe：安全策略，用于限制Agent的工具调用和运行环境（见safe包）
+QmiCode采用`<config_dir>/agents`来组织Agent配置，用户可以创建多个Agent进行使用，而不会把配置信息留在项目中。这一设计的好处在于，第一，仓库干净，不会因为换用其他工具而留下不属于项目的隐藏目录。第二，配置与项目解耦，同一个 Agent 可以跨项目复用，切换项目时不用重新配置。第三，团队里有人用 Claude Code、有人用 QmiCode 时，不会在仓库里为工具配置产生冲突。
 
-Agent定义的是模型的脚手架，LLMSession定义了模型的上下文，ModelConfig定义具体调用哪个LLM，三者相互独立。
+主流开发框架认为，将配置放在项目目录中是合理的，因为这便于进行团队合作。但QmiCode认为，框架配置与代码仓库是两个不同的概念，应该分开管理。面对团队协作的需要，应当通过拷贝或共享Agent实现，而不是将配置信息混入代码仓库。
 
-Agent和LLMSession唯一不独立的地方是，初始LLMSession产生于Agent，因为Agent有系统提示词。但是我们规定，在已有对话内容时，切换Agent不会影响已有的对话内容，但会重设系统提示词。
+### 2.2 系统提示词、工具定义等上下文资源高度可插拔
 
-## 5. 工具调用
+QmiCode将系统提示词、工具定义等上下文资源高度可插拔，通过Agent进行管理。用户可以轻松地替换或扩展这些资源。
 
-我们使用.lua脚本定义工具。每个.lua文件对应一个工具。
+对于系统提示词，在Agent目录下的sysprompt目录中进行组织。例如：
 
-目前，我们不支持一个脚本定义多个插件，因此，目前不支持直接把MCP工具列表直接复制到Function Call工具列表。
-
-每个.lua脚本仅包含导出符号而无需在加载时执行代码。其符号如下：
-
-```lua
--- 工具的元信息
-name = "工具名称"
-description = "工具描述"
-parameters = {}  -- table类型，符合OpenAI兼容接口的Function Call参数定义
-
--- 工具的实现函数
--- 参数：args为table类型，符合OpenAI兼容接口的Function Call返回参数定义
--- 返回值：返回值1：string类型，向LLM展示的结果；返回值2：string类型，向人类展示的结果；返回值3：nil或错误信息
-exec = function(args) 
-    -- 工具实现逻辑
-    return result, human_result, error_msg
-end
-
--- 执行前向用户发送的提示信息
--- 参数：args为table类型，符合OpenAI兼容接口的Function Call返回参数定义
--- 返回值：string类型，向人类展示的结果
-pre_msg = function(args)
-    -- 工具执行前的提示信息逻辑
-    return human_result
-end
+```plain
+sysprompt/
+├── 01-Identity.md
+├── 02-Requirements.md
+└── 03-Constraints.md
 ```
 
-例如，典型的`bash`工具如下：
+对于工具定义，在tools目录中使用Lua脚本进行定义，以进行组织。例如：
 
-```lua
-name = "Bash"
-description = "Bash tool enable you to execute command line."
-parameters = {
-    type = "object",
-    properties = {
-        command = {
-            type = "string",
-            description = "Shell command to execute."
-        },
-        shell = {
-            type = "string",
-            description = "Which shell to use (e.g., bash, sh). Default: bash"
-        },
-        timeout = {
-            type = "integer",
-            description = "Timeout in seconds. Default: 600"
-        }
-    }
-}
-
-pre_msg = function(args)
-    local command = args.command or ""
-    local shell = args.shell or "bash"
-    local timeout = args.timeout or 600
-    
-    if command == "" then
-        return "command not provided"
-    end
-    
-    return "(" .. shell .. ", " .. timeout .. "s)$" .. command
-end
-
-exec = function(args)
-    local command = args.command or ""
-    local shell = args.shell or "bash"
-    local timeout = args.timeout or 600
-    
-    if command == "" then
-        return "", "", "missing required parameter: command"
-    end
-    
-    if timeout <= 0 then
-        timeout = 600
-    end
-    
-    -- 构建命令行参数
-    local cmdArgs = {"-c", command}
-
-    local output, stderr, timeouted, err = exec_with_timeout(timeout, shell, cmdArgs)
-    
-    if err ~= nil then
-        return "", "", err
-    end
-    
-    local toLLM = "stdout:\n" .. output .. "\nstderr:\n" .. stderr
-    return toLLM, toLLM, nil
-end
+```plain
+tools/
+├── fileops.lua
+├── bash.lua
+└── skill.lua
 ```
 
-需要注意的是，我们使用gopher-lua库来执行lua脚本，因此，需要确保脚本中使用的函数在gopher-lua中可用。
+### 2.3 子Agent
 
-### 5.1 qmicode提供的Lua API
+主流Agent框架通过工具支持子Agent，但QmiCode不实现直接的子Agent功能。这是出于子Agent并不提供新能力，反而增加成本的考虑。父代理通常会在子代理完工之后审查甚至返工，效率提升反而不明显。在多项研究中，发现子代理的能力提升有限，但会增加成本。
 
-#### 5.1.1 exec_with_timeout(timeout, command, args)
+> 参考：Cognition《Don't Build Multi-Agents》；arXiv《When Are Parallel Subagents Effective for Coding?》；arXiv《When Sub-Agents Work in Parallel》；arXiv《What Do Additional Agents Buy?》；Nature Machine Intelligence《Capable language models can outgrow the benefits of collaboration》
 
-##### 函数原型
+QmiCode可能会在后期的版本更新中，通过Agent利用Bash工具主动调用qmicode cli实现子Agent功能。由于将其直接放入内置工具缺乏实际意义，因此不直接实现。通过这种方式，一是避免了复杂的实现，二是可以避免Agent在没有要求的情况下滥用子代理。
 
-```lua
-stdout, stderr, timeouted, error = exec_with_timeout(timeout, command, args)
+## 3. Agent配置
+
+Agent配置需要在qmicode的Agent配置目录中进行配置。配置目录通常为`~/.config/qmicode/agents`或`%USERPROFILE%\.config\qmicode\agents`。在该目录下，用户可以创建多个Agent进行使用。
+
+### 3.1 Agent目录结构
+
+QmiCode的全局配置目录为`~/.config/qmicode`。Windows上的配置目录为`%USERPROFILE%\.config\qmicode`。Agent、模型配置和会话都保存在该目录下：
+
+```plain
+~/.config/qmicode/
+├── agents/        # 全部Agent配置
+├── models/        # 模型配置，每个模型一个yaml文件
+├── sessions/      # 会话，每个会话一个json文件
+└── config.yaml    # 全局配置，记录默认模型与安全配置
 ```
 
-##### 功能描述
+ChatGPT模式的登录凭据与设置文件也保存在该目录下，详见第5章。
 
-执行一个外部进程并返回执行结果，支持超时控制。该函数会启动指定的命令行程序，并等待其执行完成或达到超时时间。
+每个Agent对应`agents`目录下的一个子目录，目录名即Agent名。`qmicode install`命令会安装一个名为general的默认Agent。Agent目录的内部结构如下：
 
-##### 参数说明
-
-1. timeout (数字类型)
-类型: number
-含义: 超时时间（秒）
-要求: 必须为正整数
-说明: 如果进程在指定时间内未完成执行，则强制终止进程并返回超时标志
-
-2. command (字符串类型)
-类型: string
-含义: 要执行的命令路径或命令名称
-说明: 可以是完整路径，也可以是系统PATH中可找到的命令
-
-3. args (表类型)
-类型: table
-含义: 命令行参数列表
-要求: 必须是数组形式的表（table）
-说明: 表中的每个元素都应为字符串类型，将作为命令的参数传入
-
-##### 返回值说明
-
-1. stdout (字符串类型)
-含义: 进程的标准输出内容
-说明: 如果进程成功执行，返回标准输出的内容；如果出错则返回空字符串
-
-2. stderr (字符串类型)
-含义: 进程的标准错误输出内容
-说明: 如果进程有错误输出，返回错误信息；如果没有错误则返回空字符串
-
-3. timeouted (布尔类型)
-含义: 是否发生超时
-返回值:
-true: 进程执行超时被强制终止
-false: 进程正常执行完成
-
-4. error (字符串类型)
-含义: 执行过程中发生的错误信息
-说明:
-如果执行成功，返回 nil
-如果发生错误，返回具体的错误描述信息
-
-#### 5.1.2 qmi_list_files(root, limit)
-
-##### 函数原型
-
-```lua
-files, error = qmi_list_files(root, limit)
+```plain
+<agent_name>/
+├── sysprompt/     # 系统提示词目录
+├── cptprompt/     # 压缩提示词目录
+├── tools/         # Lua工具脚本目录
+├── skills/        # Skill目录
+└── mcp.yaml       # MCP配置文件
 ```
 
-##### 功能描述
+其中sysprompt、cptprompt和tools三个目录必须存在，否则Agent加载失败。skills目录和mcp.yaml是可选的，缺失时对应功能不可用。
 
-递归列出目录 `root` 下的所有普通文件，返回相对路径数组（以 `/` 分隔）。跨平台一致，无需依赖 shell。
+### 3.2 系统提示词组织
 
-##### 参数说明
+系统提示词保存在sysprompt目录中，由多个Markdown文件组织而成。Agent加载时，系统按文件名的字典序读取目录中的全部`.md`文件，忽略子目录，依次拼接文件内容，将结果作为系统提示词。压缩提示词的组织方式相同，保存在cptprompt目录中，在`/compact`压缩上下文时使用。
 
-1. root (字符串类型)：要扫描的目录；不存在或不是目录时返回错误
-2. limit (数字类型，可选)：最多返回的文件数；<=0 时使用默认上限(1000)
+拼接顺序由文件名的字典序决定，因此可以通过为文件名添加数字前缀来控制提示词的组织顺序。例如：
 
-##### 返回值说明
-
-1. files (表类型)：相对路径数组（数组形式）
-2. error (字符串类型/nil)：出错时返回错误描述，成功时为 nil
-
-注意：跳过隐藏文件与目录（任一路径层以 `.` 开头），只返回普通文件。
-
-#### 5.1.3 qmi_is_interrupted()
-
-##### 函数原型
-
-```lua
-interrupted = qmi_is_interrupted()
+```plain
+sysprompt/
+├── 01-Identity.md
+├── 02-Requirements.md
+└── 03-Constraints.md
 ```
 
-##### 功能描述
+通过`/lagent`切换Agent后，系统提示词与压缩提示词随新Agent重新加载。
 
-检查当前工具调用是否已被用户中断（如 CLI 中的 Ctrl-C）。该函数基于本次调用的 context，在 Go 侧执行阻塞调用（`exec_with_timeout`）时同样生效——一旦中断，子进程树会被强制终止。
+### 3.3 工具定义
 
-##### 返回值说明
+QmiCode使用Lua脚本定义工具。工具的Lua脚本定义于Agent目录的`tools`子目录中。详见[luatool.md](docs/luatool.md)。一个脚本可以定义多个工具，系统在Agent启动时统一加载，工具随即可供模型调用。
 
-1. interrupted (布尔类型)
-含义: 是否已被用户中断
-true: 已收到中断请求，脚本应尽快清理并返回
-false: 未被中断
+用户可以自行编写Lua脚本扩展工具。在QmiCode提供的general Agent下，已经内置了文件操作、终端和Skill工具，它们分别定义于fileops.lua、bash.lua和skill.lua三个脚本中。
 
-##### 使用约定
+### 3.4 Skill
 
-gopher-lua 无法从外部强制中止 Lua VM 的纯计算型长循环，因此**Lua 工具脚本应在长时间循环中主动检查该函数并提前退出**：
+Skill是面向特定任务类型的领域指令集合。Skill保存在Agent目录的skills目录中，每个Skill对应一个子目录，子目录名即Skill名：
 
-```lua
-exec = function(args)
-    local results = {}
-    for i = 1, 1000 do
-        if qmi_is_interrupted() then
-            return "interrupted after " .. (i - 1) .. " iterations", "", nil
-        end
-        -- ...处理第 i 项
-    end
-    return table.concat(results, "\n"), "", nil
-end
+```plain
+skills/
+└── <skill-name>/
+    ├── SKILL.md
+    └── ...          # 其他附带资源，例如references目录下的参考资料
 ```
 
-### 5.2 提供的Lua变量注入
+附带资源可以放在Skill子目录中，SKILL.md的正文可以用相对路径引用它们。
 
-```lua
-SCRIPT_PATH = "/path/to/script.lua" -- 脚本路径
+SKILL.md由YAML frontmatter和正文组成。skill.lua仅识别frontmatter中的name和description两个顶层字段，二者均为必填，其他字段会被忽略。正文是Skill的完整内容。通用模板如下：
+
+```markdown
+---
+name: <skill-name>
+description: <一句话说明该技能的用途与适用场景>
+---
+
+# <技能标题>
+
+<正文：描述该类任务的操作步骤与规则>
 ```
 
-### 5.3 Skill（按需加载的领域指令）
+Agent平时只看到各Skill的名称与描述，任务与某个Skill匹配时才会加载其完整正文。因此description应当准确说明技能的用途与适用场景。
 
-Skill 用于把"某类任务的完整操作指引"从系统提示词中剥离出来，按需注入上下文：Agent 平时只看到 skill 的名字与描述，任务匹配时通过 `Skill` 工具加载其完整正文。
+Skill功能完全由skill.lua实现，QmiCode框架本身不提供任何Skill支持，Skill的发现、解析与加载全部由skill.lua完成。因此，在自定义Agent中使用Skill时，必须将skill.lua复制到该Agent的tools目录中，否则Agent无法发现与加载任何Skill。
 
-目录约定（仅 Agent 级发现，与 sysprompt/tools/cptprompt 平级）：
+### 3.5 MCP
 
+每个Agent可以在其目录下的mcp.yaml中配置MCP服务器。`qmicode install`会从general Agent的mcp.yaml.example复制生成mcp.yaml。该文件不存在时，系统视为该Agent未配置MCP，加载时直接跳过。
+
+MCP分为远端与本地两类。远端MCP提供Streamable HTTP端点。本地MCP由系统以子进程方式启动，工作目录为Agent目录。配置格式如下：
+
+```yaml
+remote:
+  - name: example
+    endpoint: https://example.com/mcp
+local:
+  - name: mylocal
+    cmd: ./mymcp
+    args:
+      - arg1
+      - arg2
 ```
-<agentDir>/skills/<name>/SKILL.md      # SKILL.md 本体（frontmatter + 正文）
-<agentDir>/skills/<name>/...           # 附带资源（references/、scripts/ 等任意文件）
+
+Agent启动或切换时，系统连接全部已配置的MCP服务器，并将其工具注册到Agent中。这些工具与Lua工具一样可供模型调用。
+
+## 4. 斜杠命令
+
+在shell中输入以`/`开头的内容会被识别为命令。可用的斜杠命令如下：
+
+| 命令 | 功能 |
+| --- | --- |
+| /setmodel | 交互式录入新模型信息并保存，设为默认模型 |
+| /lmodel | 按名加载已有模型并设为默认。ChatGPT模式下从远端列表重新选择模型 |
+| /lsmodel | 列出全部已保存的模型 |
+| /shmodel | 显示当前模型信息 |
+| /rmmodel | 删除指定模型，自动切换到列表中的第一个模型 |
+| /setsafe | 交互式设置工具调用前是否需要确认 |
+| /shsafe | 显示当前安全配置 |
+| /compact | 压缩当前上下文 |
+| /shsess | 显示当前会话名 |
+| /lssess | 列出全部会话，标记当前会话 |
+| /lsess | 加载指定会话并重绘历史 |
+| /rensess | 重命名当前会话 |
+| /newsess | 新建会话 |
+| /undo | 撤销最近一轮对话 |
+| /lagent | 按名切换Agent |
+| /lsagent | 列出全部Agent，标记当前Agent |
+| /attimg | 为下一条消息附加图片文件 |
+| /exit、/quit | 退出qmicode |
+| /debugshsess | 调试命令，打印会话消息摘要 |
+
+补充说明如下：
+
+- 命令补全：输入时按下Tab键，系统列出与已输入前缀匹配的全部命令。
+- 未知命令：以`/`开头但不匹配任何命令的输入，系统显示未知命令提示。
+- 会话保存：系统在每轮对话结束后自动保存会话。
+- /undo：当前对话回退到最后一条用户消息之前，该用户消息及其后的回复不再参与后续对话。
+- /attimg：可以连续多次使用以附加多张图片，发送消息后附件列表清空。
+
+## 5. ChatGPT订阅支持
+
+QmiCode支持直接使用ChatGPT账号订阅作为模型来源，无需配置API Key。入口命令为`qmicode chatgpt`和`qmicode codex`，二者等价，均进入ChatGPT模式。
+
+首次使用前需要完成登录授权。运行如下命令：
+
+```bash
+qmicode oauth chatgpt
 ```
 
-`SKILL.md` 必须以 YAML frontmatter 开头，至少包含两个标量字段：
+命令运行后，程序输出一个授权URL。在浏览器中打开该URL并登录ChatGPT账号，即可完成授权。凭据保存在`~/.config/qmicode/chatgpt_auth.json`中，Windows上的路径为`%USERPROFILE%\.config\qmicode\chatgpt_auth.json`。
 
-- `name`：skill 名（必填；不对 name 做格式校验，但建议与目录名一致）
-- `description`：一句话说明何时该用这个 skill（必填，用于让模型判断是否加载）
+首次进入ChatGPT模式时，程序拉取账号可用的模型列表，显示各模型的ID、名称、上下文长度、是否支持图片和可用的推理强度档位，用户从中选择模型与档位。选择结果保存在`~/.config/qmicode/chatgpt.yaml`中。
 
-其余 frontmatter 字段（如 license、references 列表等）会被忽略。frontmatter 之后的全部内容作为正文返回给 LLM。
+ChatGPT模式与默认模式的差异如下：
 
-使用方式：
+- 模型管理：模型来自账号的远端列表，不保存在本地。该模式下/setmodel、/lsmodel和/rmmodel不可用，/lmodel用于从远端列表重新选择模型。
+- 模型信息：/shmodel显示运行时类型、服务端点、当前模型、推理强度和账号邮箱。
+- 输入限制：部分模型只接受文本输入。选中此类模型时程序会给出提示，向其发送附加图片会被API拒绝。
 
-- `Skill(name='list')`：列出当前 agent 下所有可用 skill（名称 + 描述）
-- `Skill(name='<name>')`：加载指定 skill，输出格式为 `SKILL.md of <name> (<path>):` + 正文 + Base directory + 附带文件清单（采样上限20个）。正文中的相对路径均以该 skill 目录为基准。
-
-示例见仓库内 `general-agent/skills/git-release/`。符合主流Agent框架的Skill定义。
-
-### 5.4 中断机制（Ctrl-C）
-
-CLI 中按 Ctrl-C 会取消当前正在进行的请求，具体行为：
-
-1. **LLM 流式响应过程中**：立即停止接收。已产出的部分输出会保留为一条 assistant message 写入会话历史；未完成的 tool_calls 不会被记录（保证会话合法）。
-2. **工具执行过程中**：`exec_with_timeout` 启动的子进程树会被强制终止，当前工具的结果按错误处理写回会话；同一轮中尚未开始执行的工具会被标记为 `Aborted by user`。
-3. **/compact 过程中**：立即停止，会话状态保持不变。
-
-对 codelib 的调用方（如嵌入 QmiCode 的程序），中断语义由 `context.Context` 表达：取消传给 `Request` / `ExecuteTools` / `Compact` 的 ctx 即可；被用户中断时这些方法返回 `agent.ErrInterrupted`，可用 `errors.Is(err, agent.ErrInterrupted)` 识别。
+未登录或登录过期时，程序显示未登录错误，重新运行`qmicode oauth chatgpt`即可。
