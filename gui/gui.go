@@ -20,6 +20,11 @@ import (
 	"github.com/gotk3/gotk3/pango"
 )
 
+// messageColumnWidth 是消息列（消息列表加输入区）的固定宽度，单位像素。
+// 固定宽度后，历史滚动区的视口宽度不再随窗口变化，历史标签不会在调整窗口
+// 大小时整段重新折行排版；那是拖动窗口卡顿的主要来源。
+const messageColumnWidth = 780
+
 type navLabels struct {
 	title *gtk.Label
 }
@@ -510,8 +515,16 @@ func (g *desktopUI) build() {
 	rightColumn.PackStart(header, false, false, 0)
 	rightColumn.PackStart(gtkSeparator(), false, false, 0)
 	rightColumn.PackStart(statusArea, false, false, 0)
-	rightColumn.PackStart(scroll, true, true, 0)
-	rightColumn.PackStart(composerMargin, false, false, 0)
+
+	// 消息列固定宽度并居中，消息列表与输入区因此等宽对齐。滚动区视口宽度恒定，
+	// 历史标签不再随窗口大小变化重新折行。
+	contentColumn, err := gtk.BoxNew(gtk.ORIENTATION_VERTICAL, 0)
+	mustOK(err)
+	contentColumn.SetSizeRequest(messageColumnWidth, -1)
+	contentColumn.SetHAlign(gtk.ALIGN_CENTER)
+	contentColumn.PackStart(scroll, true, true, 0)
+	contentColumn.PackStart(composerMargin, false, false, 0)
+	rightColumn.PackStart(contentColumn, true, true, 0)
 
 	root, err := gtk.BoxNew(gtk.ORIENTATION_HORIZONTAL, 0)
 	mustOK(err)

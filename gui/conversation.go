@@ -21,12 +21,37 @@ import (
 const flushInterval = 40 * time.Millisecond
 
 // responseView 是当前流式回答的控件集合。
+// 正文与思考过程用只读 GtkTextView 承载：流式刷新只向缓冲区末尾追加增量，
+// 避免每帧用 SetText 对整段文本做完整重排（GtkLabel 那样会随回答变长越来越卡）。
 type responseView struct {
-	answer     *gtk.Label
-	reasoning  *gtk.Label
-	expander   *gtk.Expander
-	answerBox  *gtk.Box
-	answerText string
+	answer            *gtk.TextView
+	answerBuffer      *gtk.TextBuffer
+	reasoning         *gtk.TextView
+	reasoningBuffer   *gtk.TextBuffer
+	expander          *gtk.Expander
+	answerText        string
+	answerInserted    int
+	reasoningInserted int
+	// answerPlaceholder 为真表示缓冲区里还是“正在生成…”占位文本，
+	// 首个正文分片到达时整体替换它，之后转为增量追加。
+	answerPlaceholder bool
+}
+
+// newStreamTextView 创建只读、自动换行的流式文本视图。
+func newStreamTextView() (*gtk.TextView, *gtk.TextBuffer) {
+	view, err := gtk.TextViewNew()
+	mustOK(err)
+	view.SetWrapMode(gtk.WRAP_WORD_CHAR)
+	view.SetEditable(false)
+	view.SetCursorVisible(false)
+	view.SetAcceptsTab(false)
+	view.SetLeftMargin(0)
+	view.SetRightMargin(0)
+	view.SetTopMargin(0)
+	view.SetBottomMargin(0)
+	buf, err := view.GetBuffer()
+	mustOK(err)
+	return view, buf
 }
 
 // newWrappedLabel 创建自动换行、可选择的文本标签。
@@ -177,7 +202,7 @@ func (g *desktopUI) addAssistantResponse() *responseView {
 	headRow.PackEnd(copyButton, false, false, 0)
 	content.PackStart(headRow, false, false, 0)
 
-	reasoning := newWrappedLabel("")
+	reasoning, reasoningBuf := newStreamTextView()
 	expander, err := gtk.ExpanderNew(g.tr("思考过程"))
 	mustOK(err)
 	expander.SetExpanded(false)
@@ -185,13 +210,17 @@ func (g *desktopUI) addAssistantResponse() *responseView {
 	styleClass(expander, "dsh-thought")
 	content.PackStart(expander, false, false, 0)
 
-	answer := newWrappedLabel(g.tr("正在生成…"))
+	answer, answerBuf := newStreamTextView()
+	answerBuf.SetText(g.tr("正在生成…"))
 	styleClass(answer, "dsh-answer")
 	content.PackStart(answer, false, false, 0)
 
 	row.ShowAll()
 	expander.SetVisible(false)
-	view.answer, view.reasoning, view.expander = answer, reasoning, expander
+	view.answer, view.answerBuffer = answer, answerBuf
+	view.reasoning, view.reasoningBuffer = reasoning, reasoningBuf
+	view.expander = expander
+	view.answerPlaceholder = true
 	g.followOutput()
 	return view
 }
@@ -242,13 +271,22 @@ func (g *desktopUI) callbacks(ctx context.Context) controller.Callbacks {
 				return
 			}
 			if text != "" {
-				view.answer.SetText(text)
+				if view.answerPlaceholder {
+					view.answerBuffer.SetText(text)
+					view.answerPlaceholder = false
+				} else if delta := text[view.answerInserted:]; delta != "" {
+					view.answerBuffer.Insert(view.answerBuffer.GetEndIter(), delta)
+				}
+				view.answerInserted = len(text)
 				view.answerText = text
 			} else if final {
-				view.answer.SetText(g.tr("（本次响应无正文，可能包含工具调用。）"))
+				view.answerBuffer.SetText(g.tr("（本次响应无正文，可能包含工具调用。）"))
 			}
 			if thoughts != "" {
-				view.reasoning.SetText(thoughts)
+				if delta := thoughts[view.reasoningInserted:]; delta != "" {
+					view.reasoningBuffer.Insert(view.reasoningBuffer.GetEndIter(), delta)
+				}
+				view.reasoningInserted = len(thoughts)
 				view.expander.SetVisible(true)
 				view.expander.ShowAll()
 				view.expander.SetExpanded(true)
