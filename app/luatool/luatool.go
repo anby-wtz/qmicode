@@ -6,7 +6,6 @@ import (
 
 	tool "qmicode-go/codelib/tool"
 
-	"github.com/openai/openai-go"
 	luar "github.com/oscarhealth/gopher-luar"
 	lua "github.com/yuin/gopher-lua"
 
@@ -212,17 +211,6 @@ func LoadToolsFromScript(path string) (*LuaToolGroup, error) {
 	}
 
 	return group, nil
-}
-
-func (t *LuaLLMTool) ToOpenAITool() openai.ChatCompletionToolParam {
-	return openai.ChatCompletionToolParam{
-		Type: "function",
-		Function: openai.FunctionDefinitionParam{
-			Name:        t.Name,
-			Description: openai.String(t.Description),
-			Parameters:  t.Parameters,
-		},
-	}
 }
 
 // Destroy 关闭本组共享的 LState。同一文件的所有工具随之失效，只能调用一次。

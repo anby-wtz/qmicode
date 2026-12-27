@@ -136,7 +136,14 @@ func (r *OpenAIRuntime) collectStream(
 func (r *OpenAIRuntime) buildTools(ag Agent) []openai.ChatCompletionToolParam {
 	openaiTools := make([]openai.ChatCompletionToolParam, 0)
 	for _, t := range ag.ListTools() {
-		openaiTools = append(openaiTools, t.ToOpenAITool())
+		openaiTools = append(openaiTools, openai.ChatCompletionToolParam{
+			Type: "function",
+			Function: openai.FunctionDefinitionParam{
+				Name:        t.GetName(),
+				Description: openai.String(t.GetDescription()),
+				Parameters:  t.GetParameters(),
+			},
+		})
 	}
 	return openaiTools
 }

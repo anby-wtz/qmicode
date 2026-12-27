@@ -7,7 +7,6 @@ import (
 	"qmicode-go/codelib/tool"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/openai/openai-go"
 )
 
 type McpTool struct {
@@ -31,17 +30,6 @@ func (t *McpTool) GetDescription() string {
 
 func (t *McpTool) GetParameters() map[string]any {
 	return t.Parameters
-}
-
-func (t *McpTool) ToOpenAITool() openai.ChatCompletionToolParam {
-	return openai.ChatCompletionToolParam{
-		Type: "function",
-		Function: openai.FunctionDefinitionParam{
-			Name:        t.Name,
-			Description: openai.String(t.Description),
-			Parameters:  t.Parameters,
-		},
-	}
 }
 
 func (t *McpTool) CallPreMsgFunc(args map[string]any) (string, error) {
