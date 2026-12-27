@@ -14,9 +14,9 @@ import (
 )
 
 // Runtime 是 ChatGPT 套餐（OAuth + Responses API）的 AgentRuntime 实现。
-// 工具调度复用 OpenAIRuntime；Request/Compact 走 Responses API。
+// 工具调度复用 OpenAIResponsesRuntime；Request/Compact 走 Responses API。
 type Runtime struct {
-	*agent.OpenAIRuntime
+	*agent.OpenAIResponsesRuntime
 
 	conf    config.Config
 	baseURL string
@@ -29,9 +29,9 @@ func New(conf config.Config, baseURL string) (*Runtime, error) {
 		return nil, err
 	}
 	return &Runtime{
-		OpenAIRuntime: agent.NewAgentRuntime(),
-		conf:          conf,
-		baseURL:       baseURL,
+		OpenAIResponsesRuntime: agent.NewAgentRuntime(),
+		conf:                   conf,
+		baseURL:                baseURL,
 	}, nil
 }
 

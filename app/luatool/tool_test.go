@@ -92,8 +92,8 @@ func TestLoadToolsFromScript(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exec: %v", err)
 	}
-	if res != "ABC" || human != "human saw: abc" {
-		t.Errorf("exec = (%q, %q)", res, human)
+	if *res.Text != "ABC" || human != "human saw: abc" {
+		t.Errorf("exec = (%q, %q)", *res.Text, human)
 	}
 
 	// 验证注入的 Go API 可用（同组第二个工具，共享 LState）
@@ -101,8 +101,8 @@ func TestLoadToolsFromScript(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run exec: %v", err)
 	}
-	if !strings.HasPrefix(res, "hello") || strings.Contains(res, "true") {
-		t.Errorf("unexpected run result: %q", res)
+	if !strings.HasPrefix(*res.Text, "hello") || strings.Contains(*res.Text, "true") {
+		t.Errorf("unexpected run result: %q", *res.Text)
 	}
 
 	// 错误路径：exec 返回第3个值非 nil 时应转为 Go error
@@ -177,7 +177,7 @@ func TestListFiles(t *testing.T) {
 	mustWrite("sub/b.md", "y")
 	mustWrite("deep/c/d.txt", "z")
 	mustWrite(".hidden/h.md", "h") // 隐藏目录，应跳过
-	mustWrite("sub/.secret", "s") // 隐藏文件，应跳过
+	mustWrite("sub/.secret", "s")  // 隐藏文件，应跳过
 
 	files, err := listFiles(root, 0)
 	if err != nil {
@@ -257,13 +257,87 @@ tools = {
 	if err != nil {
 		t.Fatalf("exec: %v", err)
 	}
-	if res != "a.md,sub/b.md|2" {
-		t.Errorf("unexpected result: %q", res)
+	if *res.Text != "a.md,sub/b.md|2" {
+		t.Errorf("unexpected result: %q", *res.Text)
 	}
 
 	// 不存在的目录 -> error
 	res, _, err = group.Tools[0].CallExecFunc(context.Background(), map[string]any{"root": filepath.Join(root, "nope")})
-	if err == nil || !strings.Contains(res+" "+err.Error(), "nope") {
-		t.Errorf("expected error for missing dir, got res=%q err=%v", res, err)
+	if err == nil || !strings.Contains(*res.Text+" "+err.Error(), "nope") {
+		t.Errorf("expected error for missing dir, got res=%q err=%v", *res.Text, err)
+	}
+}
+
+func TestExecTableResult(t *testing.T) {
+	path := writeScript(t, `
+tools = {
+    {
+        name = "ReadImage",
+        description = "read an image file",
+        parameters = { type = "object", properties = { path = { type = "string" } } },
+        pre_msg = function(args) return "reading" end,
+        exec = function(args)
+            local path = args.path or ""
+            return {text = "Image read successfully", image_path = path}, "human: " .. path, nil
+        end,
+    },
+    {
+        name = "TextTable",
+        description = "table with text only",
+        parameters = { type = "object", properties = {} },
+        pre_msg = function(args) return "x" end,
+        exec = function(args)
+            return {text = "only text"}, "h", nil
+        end,
+    },
+    {
+        name = "BadResult",
+        description = "returns a number",
+        parameters = { type = "object", properties = {} },
+        pre_msg = function(args) return "x" end,
+        exec = function(args)
+            return 42, "h", nil
+        end,
+    },
+}
+`)
+	group, err := LoadToolsFromScript(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer group.Destroy()
+
+	ctx := context.Background()
+
+	// 成功返回 table（text + image_path）：文本与图片路径都应进入结果
+	res, human, err := group.Tools[0].CallExecFunc(ctx, map[string]any{"path": "/tmp/x.png"})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if res.Text == nil || *res.Text != "Image read successfully" {
+		t.Errorf("unexpected text: %v", res.Text)
+	}
+	if len(res.Images) != 1 || res.Images[0].ImagePath == nil || *res.Images[0].ImagePath != "/tmp/x.png" {
+		t.Errorf("unexpected images: %+v", res.Images)
+	}
+	if human != "human: /tmp/x.png" {
+		t.Errorf("unexpected human: %q", human)
+	}
+
+	// 成功返回 table（仅 text，无 image_path）：不应 panic，图片列表为空
+	res, _, err = group.Tools[1].CallExecFunc(ctx, map[string]any{})
+	if err != nil {
+		t.Fatalf("text table exec: %v", err)
+	}
+	if res.Text == nil || *res.Text != "only text" {
+		t.Errorf("unexpected text: %v", res.Text)
+	}
+	if len(res.Images) != 0 {
+		t.Errorf("expected no images, got %+v", res.Images)
+	}
+
+	// 成功返回其他类型：防御性报错，不应 panic
+	if _, _, err = group.Tools[2].CallExecFunc(ctx, map[string]any{}); err == nil || !strings.Contains(err.Error(), "string or a table") {
+		t.Errorf("expected defensive error, got %v", err)
 	}
 }

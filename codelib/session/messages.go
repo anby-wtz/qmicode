@@ -1,5 +1,14 @@
 package session
 
+import (
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"os"
+	"qmicode-go/codelib/tool"
+	"strings"
+)
+
 // SystemMessage由Agent控制，与Session无关
 type LLMMessageType int
 
@@ -69,13 +78,58 @@ func NewAssistantMessage(content string, reasoning *string, toolCalls []LLMToolC
 	}
 }
 
-func NewToolCallMessage(toolCallID string, content string) *LLMMessage {
-	return &LLMMessage{
-		Type: LLMMessageTypeSession,
-		Role: "tool",
-		Content: &LLMMessageContent{
-			Text:       &content,
-			ToolCallID: &toolCallID,
-		},
+func getImageBase64(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
 	}
+
+	mime := http.DetectContentType(data)
+	if !strings.HasPrefix(mime, "image/") && mime != "application/pdf" {
+		return "", fmt.Errorf("%s: unsupported media type %q", path, mime)
+	}
+
+	b64 := base64.StdEncoding.EncodeToString(data)
+
+	return "data:" + mime + ";base64," + b64, nil
+}
+
+func NewToolCallMessage(toolCallID string, content tool.ToolResult) (*LLMMessage, error) {
+	resContent := LLMMessageContent{
+		Text:       content.Text,
+		ToolCallID: &toolCallID,
+	}
+	if len(content.Images) > 0 {
+		for _, image := range content.Images {
+			if image.ImageBase64 != nil {
+				resContent.ContentParts = append(resContent.ContentParts, &LLMContentPart{
+					OfImageURL: image.ImageBase64, // ImageURL可以接收base64格式的图片数据
+				})
+				continue // base64第一优先级
+			}
+			if image.ImageURL != nil {
+				resContent.ContentParts = append(resContent.ContentParts, &LLMContentPart{
+					OfImageURL: image.ImageURL,
+				})
+				continue // url第二优先级
+			}
+			if image.ImagePath != nil {
+				base64, err := getImageBase64(*image.ImagePath)
+				if err != nil {
+					txt := "Failed to read image file: " + *image.ImagePath + ", error: " + err.Error()
+					resContent.Text = &txt
+					return nil, err
+				}
+				resContent.ContentParts = append(resContent.ContentParts, &LLMContentPart{
+					OfImageURL: &base64,
+				})
+				continue // path第三优先级
+			}
+		}
+	}
+	return &LLMMessage{
+		Type:    LLMMessageTypeSession,
+		Role:    "tool",
+		Content: &resContent,
+	}, nil
 }

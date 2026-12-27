@@ -88,10 +88,10 @@ func (t *LuaLLMTool) CallPreMsgFunc(args map[string]any) (string, error) {
 }
 
 // 返回值：返回值1：工具执行结果（for LLM），返回值2：工具执行结果（for 人类），返回值3：错误对象
-func (t *LuaLLMTool) CallExecFunc(ctx context.Context, args map[string]any) (string, string, error) {
+func (t *LuaLLMTool) CallExecFunc(ctx context.Context, args map[string]any) (tool.ToolResult, string, error) {
 	fn, err := t.getFunc(LuaExecFuncName)
 	if err != nil {
-		return "", "", err
+		return tool.ToolResult{}, "", err
 	}
 	L := t.state
 
@@ -106,17 +106,62 @@ func (t *LuaLLMTool) CallExecFunc(ctx context.Context, args map[string]any) (str
 		Protect: true,
 	}, luar.New(L, args, luar.ReflectOptions{Immutable: true}))
 	if err != nil {
-		return "", "", err
+		return tool.ToolResult{}, "", err
 	}
 	// 对于Lua脚本，如果返回值3不是nil，则Go创建一个错误
-	ret1 := L.Get(-3).String()
+	/*
+		关于ret1：要么是string，要么是table
+		其中，table可以指定text字段和image_path字段（image_path指定图片的文件路径）
+		如果ret3报错，则ret1必须是string字段
+	*/
+	ret1 := L.Get(-3)
 	ret2 := L.Get(-2).String()
 	ret3 := L.Get(-1)
 	L.Pop(3)
-	if ret3.Type() == lua.LTNil {
-		return ret1, ret2, nil
+
+	// ret3 非 nil：脚本报错。约定此时 ret1 必须是字符串；
+	// 其他类型按"有错误、无结果"处理（防御）
+	if ret3.Type() != lua.LTNil {
+		err := fmt.Errorf("%s", ret3.String())
+		if ret1.Type() == lua.LTString {
+			txt := ret1.String()
+			return tool.ToolResult{
+				Text: &txt,
+			}, ret2, err
+		}
+		return tool.ToolResult{}, ret2, err
 	}
-	return ret1, ret2, fmt.Errorf("%s", ret3.String())
+
+	// 成功路径：按 ret1 的类型分发
+	switch ret1.Type() {
+	case lua.LTString:
+		txt := ret1.String()
+		return tool.ToolResult{
+			Text: &txt,
+		}, ret2, nil
+	case lua.LTTable:
+		tbl, ok := ret1.(*lua.LTable)
+		if !ok {
+			return tool.ToolResult{}, ret2, fmt.Errorf("tool %s: exec result is not a table", t.Name)
+		}
+		ret1Go := converter.TableToGo(L, tbl)
+		fields, ok := ret1Go.(map[string]any)
+		if !ok {
+			return tool.ToolResult{}, ret2, fmt.Errorf("tool %s: exec result table cannot be converted", t.Name)
+		}
+		res := tool.ToolResult{}
+		if txt, ok := fields["text"].(string); ok {
+			res.Text = &txt
+		}
+		if img, ok := fields["image_path"].(string); ok && img != "" {
+			res.Images = []tool.ToolImage{
+				{ImagePath: &img},
+			}
+		}
+		return res, ret2, nil
+	default:
+		return tool.ToolResult{}, ret2, fmt.Errorf("tool %s: exec result must be a string or a table, got %s", t.Name, ret1.Type())
+	}
 }
 
 // LoadToolsFromScript 加载一个 Lua 脚本文件，返回其中的工具组。

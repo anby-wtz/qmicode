@@ -34,8 +34,8 @@ type Agent interface {
 	ListTools() []tool.Tool
 	// FindTool 按名称查找工具。
 	FindTool(name string) (tool.Tool, bool)
-	AddTool(tool tool.Tool) bool      // true: add success, false: add failed or already exist
-	RemoveTool(name string) bool     // true: exist and remove success, false: not exist or remove failed
+	AddTool(tool tool.Tool) bool // true: add success, false: add failed or already exist
+	RemoveTool(name string) bool // true: exist and remove success, false: not exist or remove failed
 
 	// GetInitLLMSession 基于本 Agent 的系统提示词创建一个初始会话。
 	GetInitLLMSession(name string) *session.LLMSession
