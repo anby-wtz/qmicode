@@ -12,6 +12,8 @@ mcp config via yaml file
 remote:
   - name: test
     endpoint: https://example.com/mcp
+    headers:
+      Authorization: Bearer <token>
 local:
   - name: test
     cmd: ./mymcp
@@ -23,8 +25,9 @@ local:
 
 type McpListConfig struct {
 	Remote []struct {
-		Name     string `yaml:"name"`
-		Endpoint string `yaml:"endpoint"`
+		Name     string            `yaml:"name"`
+		Endpoint string            `yaml:"endpoint"`
+		Headers  map[string]string `yaml:"headers"`
 	} `yaml:"remote"`
 	Local []struct {
 		Name string   `yaml:"name"`

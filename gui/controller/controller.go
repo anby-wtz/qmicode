@@ -161,7 +161,7 @@ func connectMCP(ctx context.Context, conf config.Config, agentName string, ag ag
 	}
 	for _, remote := range list.Remote {
 		if err := attach(remote.Name, func() (*mcp.ClientSession, error) {
-			return appmcp.ConnectRemoteMcp(ctx, remote.Name, remote.Endpoint)
+			return appmcp.ConnectRemoteMcp(ctx, remote.Name, remote.Endpoint, remote.Headers)
 		}); err != nil {
 			return closeOnError(err)
 		}

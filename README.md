@@ -203,6 +203,8 @@ MCP分为远端与本地两类。远端MCP提供Streamable HTTP端点。本地MC
 remote:
   - name: example
     endpoint: https://example.com/mcp
+    headers:
+      Authorization: Bearer <token>
 local:
   - name: mylocal
     cmd: ./mymcp
@@ -210,6 +212,8 @@ local:
       - arg1
       - arg2
 ```
+
+远端MCP的`headers`字段用于为全部HTTP请求附加自定义请求头，例如`Authorization`。该字段只对远端MCP生效，本地MCP不使用请求头。
 
 Agent启动或切换时，系统连接全部已配置的MCP服务器，并将其工具注册到Agent中。这些工具与Lua工具一样可供模型调用。
 

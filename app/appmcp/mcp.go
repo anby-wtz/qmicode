@@ -3,8 +3,10 @@ package appmcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os/exec"
 	"qmicode-go/codelib/agent"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -32,7 +34,7 @@ func ConnectLocalMcp(ctx context.Context, name string, cmd string, args []string
 	return session, err
 }
 
-func ConnectRemoteMcp(ctx context.Context, name string, endpoint string) (*mcp.ClientSession, error) {
+func ConnectRemoteMcp(ctx context.Context, name string, endpoint string, headers map[string]string) (*mcp.ClientSession, error) {
 	client := mcp.NewClient(
 		&mcp.Implementation{
 			Name: name,
@@ -43,7 +45,8 @@ func ConnectRemoteMcp(ctx context.Context, name string, endpoint string) (*mcp.C
 	session, err := client.Connect(
 		ctx,
 		&mcp.StreamableClientTransport{
-			Endpoint: endpoint,
+			Endpoint:   endpoint,
+			HTTPClient: newMCPHTTPClient(headers),
 		},
 		nil,
 	)
@@ -52,6 +55,47 @@ func ConnectRemoteMcp(ctx context.Context, name string, endpoint string) (*mcp.C
 	}
 
 	return session, err
+}
+
+// reservedMCPHeaders lists headers managed by the MCP SDK itself. User
+// configured headers must not overwrite them, as doing so would break the
+// protocol version negotiation and session routing.
+var reservedMCPHeaders = map[string]bool{
+	"Mcp-Protocol-Version": true,
+	"Mcp-Session-Id":       true,
+	"Content-Type":         true,
+	"Accept":               true,
+}
+
+// newMCPHTTPClient returns a client that injects the given headers into
+// every request. It returns nil when no headers are configured, so the SDK
+// falls back to http.DefaultClient and existing behavior is preserved.
+func newMCPHTTPClient(headers map[string]string) *http.Client {
+	if len(headers) == 0 {
+		return nil
+	}
+	return &http.Client{
+		Transport: &headerRoundTripper{headers: headers, base: http.DefaultTransport},
+	}
+}
+
+// headerRoundTripper injects user configured headers into outgoing
+// requests. It clones the request before mutating it, so the caller's
+// request is never modified.
+type headerRoundTripper struct {
+	headers map[string]string
+	base    http.RoundTripper
+}
+
+func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	for name, value := range t.headers {
+		if strings.TrimSpace(name) == "" || reservedMCPHeaders[http.CanonicalHeaderKey(name)] {
+			continue
+		}
+		cloned.Header.Set(name, value)
+	}
+	return t.base.RoundTrip(cloned)
 }
 
 func GetToolsFromMcpSession(ctx context.Context, name string, sess *mcp.ClientSession) ([]*McpTool, error) {
@@ -93,6 +137,7 @@ func GetToolsFromMcpSession(ctx context.Context, name string, sess *mcp.ClientSe
 type RemoteMcpConfig struct {
 	Name     string
 	Endpoint string
+	Headers  map[string]string
 }
 
 type LocalMcpConfig struct {
@@ -114,7 +159,7 @@ func ConfigAllMcp(ctx context.Context, remote []*RemoteMcpConfig, local []*Local
 		if connectCallBack != nil {
 			connectCallBack(McpTypeRemote, r.Name)
 		}
-		sess, err := ConnectRemoteMcp(ctx, r.Name, r.Endpoint)
+		sess, err := ConnectRemoteMcp(ctx, r.Name, r.Endpoint, r.Headers)
 		if err != nil {
 			return err
 		}

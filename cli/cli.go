@@ -150,6 +150,7 @@ func loadMcp(app *appstate.App) error {
 		remoteList[i] = &appmcp.RemoteMcpConfig{
 			Name:     v.Name,
 			Endpoint: v.Endpoint,
+			Headers:  v.Headers,
 		}
 	}
 
