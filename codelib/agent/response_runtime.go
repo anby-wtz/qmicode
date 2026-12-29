@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"qmicode-go/codelib/modelconfig"
 	"qmicode-go/codelib/session"
@@ -47,146 +46,6 @@ func (r *OpenAIResponsesRuntime) buildTools(ag Agent) []responses.ToolUnionParam
 		})
 	}
 	return openaiTools
-}
-
-// sess2responsesInput 把会话消息列表转换为 Responses API 的输入列表。
-// 系统提示词不在其中，由请求的 Instructions 参数承载。
-func sess2responsesInput(sess *session.LLMSession) (responses.ResponseInputParam, error) {
-	msgs := sess.GetMessageList()
-	res := make(responses.ResponseInputParam, 0, len(msgs))
-
-	// 处理压缩：与 Chat Completions 实现一致，用一问一答表示被压缩的历史
-	if len(msgs) > 0 && msgs[0].Type == session.LLMMessageTypeCompact {
-		if msgs[0].Content == nil || msgs[0].Content.Text == nil {
-			return nil, fmt.Errorf("compact content is nil")
-		}
-		res = append(res, responses.ResponseInputItemUnionParam{
-			OfInputMessage: &responses.ResponseInputItemMessageParam{
-				Role: "user",
-				Content: responses.ResponseInputMessageContentListParam{
-					{OfInputText: &responses.ResponseInputTextParam{Text: "What did we do so far?"}},
-				},
-			},
-		})
-		res = append(res, assistantOutputMessage(*msgs[0].Content.Text))
-	}
-
-	for _, msg := range msgs {
-		if msg.Type != session.LLMMessageTypeSession {
-			continue
-		}
-		content := msg.Content
-		if content == nil {
-			return nil, fmt.Errorf("message content is nil")
-		}
-		switch msg.Role {
-		case "user":
-			res = append(res, userMessage(content))
-		case "assistant":
-			// reasoning 只用于展示，不随历史回传
-			if content.Text != nil && *content.Text != "" {
-				res = append(res, assistantOutputMessage(*content.Text))
-			}
-			for _, tc := range content.ToolCalls {
-				res = append(res, responses.ResponseInputItemUnionParam{
-					OfFunctionCall: &responses.ResponseFunctionToolCallParam{
-						CallID:    tc.ID,
-						Name:      tc.Funtion.Name,
-						Arguments: tc.Funtion.Arguments,
-					},
-				})
-			}
-		case "tool":
-			if content.ToolCallID != nil {
-				res = append(res, functionCallOutput(*content.ToolCallID, content))
-			}
-		}
-	}
-	return res, nil
-}
-
-// userMessage 把 user 消息转换为输入消息条目：文本用 input_text，
-// 图片用 mediaContent 转换为 input_image 或 input_file。
-func userMessage(content *session.LLMMessageContent) responses.ResponseInputItemUnionParam {
-	parts := make(responses.ResponseInputMessageContentListParam, 0)
-	if content.Text != nil && *content.Text != "" {
-		parts = append(parts, responses.ResponseInputContentUnionParam{
-			OfInputText: &responses.ResponseInputTextParam{Text: *content.Text},
-		})
-	}
-	for _, part := range content.ContentParts {
-		if part == nil || part.OfImageURL == nil {
-			continue
-		}
-		parts = append(parts, mediaContent(*part.OfImageURL))
-	}
-	return responses.ResponseInputItemUnionParam{
-		OfInputMessage: &responses.ResponseInputItemMessageParam{
-			Role:    "user",
-			Content: parts,
-		},
-	}
-}
-
-// assistantOutputMessage 把一段文本转换为 assistant 输出消息条目，
-// 用于回传 assistant 正文与压缩摘要。
-func assistantOutputMessage(text string) responses.ResponseInputItemUnionParam {
-	return responses.ResponseInputItemUnionParam{
-		OfOutputMessage: &responses.ResponseOutputMessageParam{
-			Content: []responses.ResponseOutputMessageContentUnionParam{
-				{OfOutputText: &responses.ResponseOutputTextParam{Text: text}},
-			},
-		},
-	}
-}
-
-// mediaContent 把会话中存储的图片地址转换为输入内容部件：
-// pdf 的 data URL 按 input_file 回传，其余按 input_image 回传。
-// image_url 与 file_data 都接受 base64 data URL 与完整 URL。
-func mediaContent(url string) responses.ResponseInputContentUnionParam {
-	if strings.HasPrefix(url, "data:application/pdf") {
-		return responses.ResponseInputContentUnionParam{
-			OfInputFile: &responses.ResponseInputFileParam{
-				FileData: param.Opt[string]{Value: url},
-			},
-		}
-	}
-	return responses.ResponseInputContentUnionParam{
-		OfInputImage: &responses.ResponseInputImageParam{
-			ImageURL: param.Opt[string]{Value: url},
-		},
-	}
-}
-
-// functionCallOutput 把 tool 消息转换为 function_call_output 条目。
-// 结果带图片时，output 字段要写成 input_text 与 input_image / input_file
-// 混合的部件列表；openai-go v1.12.0 的类型定义中 Output 只有字符串，
-// 因此用 SetExtraFields 以相同的键覆盖 output 字段。
-func functionCallOutput(callID string, content *session.LLMMessageContent) responses.ResponseInputItemUnionParam {
-	text := ""
-	if content.Text != nil {
-		text = *content.Text
-	}
-	item := responses.ResponseInputItemFunctionCallOutputParam{
-		CallID: callID,
-		Output: text,
-	}
-	if len(content.ContentParts) > 0 {
-		parts := make(responses.ResponseInputMessageContentListParam, 0, len(content.ContentParts)+1)
-		if text != "" {
-			parts = append(parts, responses.ResponseInputContentUnionParam{
-				OfInputText: &responses.ResponseInputTextParam{Text: text},
-			})
-		}
-		for _, part := range content.ContentParts {
-			if part == nil || part.OfImageURL == nil {
-				continue
-			}
-			parts = append(parts, mediaContent(*part.OfImageURL))
-		}
-		item.SetExtraFields(map[string]any{"output": parts})
-	}
-	return responses.ResponseInputItemUnionParam{OfFunctionCallOutput: &item}
 }
 
 // responsesError 从 failed / incomplete 的 Response 中提取错误信息。
@@ -243,7 +102,9 @@ func (r *OpenAIResponsesRuntime) collectResponseStream(
 			if event.Delta.OfString != "" {
 				result(event.Delta.OfString, ContentAnswer)
 			}
-		case "response.reasoning_summary_text.delta":
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+			// reasoning_summary_text.delta 是 OpenAI 的思维链摘要事件；
+			// reasoning_text.delta 是原始推理文本增量，两者都以字符串形式携带 delta
 			if event.Delta.OfString != "" {
 				result(event.Delta.OfString, ContentReasoning)
 			}
@@ -328,7 +189,7 @@ func (r *OpenAIResponsesRuntime) Request(ctx context.Context, ag Agent, config m
 		}
 	}
 
-	input, err := sess2responsesInput(sess)
+	input, err := sess.GetResponsesInput()
 	if err != nil {
 		return nil, err
 	}
