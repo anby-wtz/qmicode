@@ -25,6 +25,7 @@ import (
 	"github.com/nyaosorg/go-readline-ny/completion"
 	"github.com/nyaosorg/go-readline-ny/keys"
 	"github.com/nyaosorg/go-readline-ny/simplehistory"
+	xterm "golang.org/x/term"
 
 	appsess "qmicode-go/app/session"
 )
@@ -188,6 +189,13 @@ func loadMcp(app *appstate.App) error {
 }
 
 func Start(mode appstate.Mode) error {
+	// go-ttyadapter 在 ReadLine 时会用 os.Stderr 获取终端尺寸；
+	// 非交互环境（管道、重定向、后台执行等）下 stdin 或 stderr 不是终端，
+	// 会导致 TUI 初始化持续报错或空转刷屏，这里直接拒绝启动。
+	if !xterm.IsTerminal(int(os.Stdin.Fd())) || !xterm.IsTerminal(int(os.Stderr.Fd())) {
+		return errors.New("Not a tty. Refuse to start.")
+	}
+
 	conf := config.DefaultConfig
 
 	app := &appstate.App{
