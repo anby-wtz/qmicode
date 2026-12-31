@@ -42,7 +42,7 @@ GUI 启动后会加载默认 Agent 和模型；没有默认模型时，仍可在
 
 快捷键：Enter 发送，Shift+Enter 换行，Ctrl+S 保存。
 
-存档默认位于 `~/.config/qmicode/sessions/`；GUI 的侧栏会话列表会列出该目录中的会话，已有 CLI 也可以加载这些文件。
+存档默认位于 `~/.config/qmicode/sessions/`；GUI 的侧栏会话列表会列出该目录中的会话，已有 Shell 也可以加载这些文件。
 
 工具操作实际系统，不提供沙箱。加载可信 MCP 配置时会沿用已有实现启动相应的本地服务。
 

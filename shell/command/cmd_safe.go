@@ -3,8 +3,8 @@ package command
 import (
 	"fmt"
 
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/term"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/term"
 )
 
 // SetSafe 处理 /setsafe：交互式设置执行工具调用前是否需要确认，并持久化。

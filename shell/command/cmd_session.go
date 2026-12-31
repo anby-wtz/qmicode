@@ -9,10 +9,10 @@ import (
 	"time"
 
 	appsess "qmicode-go/app/session"
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/term"
 	"qmicode-go/codelib/agent"
 	"qmicode-go/codelib/session"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/term"
 )
 
 func color(role string) string {
@@ -56,7 +56,7 @@ func renderMessages(sess *session.LLMSession) (string, error) {
 }
 
 // Compact 处理 /compact：压缩上下文。
-// result 由 cli 包注入（resCallback），用于流式输出 reasoning/answer。
+// result 由 shell 包注入（resCallback），用于流式输出 reasoning/answer。
 func Compact(app *appstate.App, result agent.ChunkResultFuncCallback) bool {
 	if err := app.Rt.Compact(context.Background(), app.Ag, app.Model, app.Sess, result); err != nil {
 		if errors.Is(err, agent.ErrInterrupted) {

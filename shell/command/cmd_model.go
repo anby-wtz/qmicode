@@ -4,8 +4,8 @@ import (
 	"fmt"
 
 	appmc "qmicode-go/app/modelconfig"
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/term"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/term"
 )
 
 // SetModel 处理 /setmodel：交互式录入新模型并保存，同时设为默认。

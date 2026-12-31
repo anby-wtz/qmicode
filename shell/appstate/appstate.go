@@ -27,7 +27,7 @@ type App struct {
 	Sess      *session.LLMSession // 当前会话（就地修改）
 	Safe      clisafe.SafeConfig  // 安全配置
 
-	// ExitRequested 由 /exit、/quit 置位，cli.Start 的主循环据此退出，
+	// ExitRequested 由 /exit、/quit 置位，shell.Start 的主循环据此退出，
 	ExitRequested bool
 
 	AttachImages []string // 附加的图片路径列表（用于多模态）

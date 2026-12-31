@@ -3,8 +3,8 @@ package command
 import (
 	"fmt"
 
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/term"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/term"
 )
 
 // ListAgent 处理 /lsagent：列出全部 Agent，并标记当前使用的那个。

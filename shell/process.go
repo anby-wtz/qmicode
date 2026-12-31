@@ -1,12 +1,12 @@
-package cli
+package shell
 
 import (
 	"fmt"
 	"strings"
 
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/command"
-	"qmicode-go/cli/term"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/command"
+	"qmicode-go/shell/term"
 )
 
 var ORDER = map[string]string{

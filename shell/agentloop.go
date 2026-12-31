@@ -1,4 +1,4 @@
-package cli
+package shell
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"syscall"
 
 	appsess "qmicode-go/app/session"
-	"qmicode-go/cli/appstate"
 	"qmicode-go/codelib/agent"
+	"qmicode-go/shell/appstate"
 )
 
 // runAgentLoop 执行一轮完整的 Agent 循环（LLM 请求 + 工具调用）。

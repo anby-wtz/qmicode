@@ -2,8 +2,8 @@ package command
 
 import (
 	"fmt"
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/term"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/term"
 )
 
 // AttachImage 处理 /attimg :附加图片

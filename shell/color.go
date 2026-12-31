@@ -1,8 +1,6 @@
-package cli
+package shell
 
-// 颜色常量的别名，真源在 qmicode-go/cli/term。
-// 保留本文件是为了让 cli 包内既有的 Red/Cyan/... 引用无需改动。
-import "qmicode-go/cli/term"
+import "qmicode-go/shell/term"
 
 const (
 	// ========== 重置 ==========

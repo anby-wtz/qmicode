@@ -105,8 +105,7 @@ func (config *Config) GetChatgptSettingsPath() string {
 }
 
 // EnsureMcpConfig 确保 agent 目录下存在 mcp.yaml。
-// 若缺失则从 mcp.yaml.example 复制；示例也不存在时写入一个空的 mcp 配置，
-// 避免 loadMcp 因文件不存在而让整个 CLI 无法启动。
+// 若缺失则从 mcp.yaml.example 复制；示例也不存在时写入一个空的 mcp 配置
 func EnsureMcpConfig(agentPath string) error {
 	mcpPath := filepath.Join(agentPath, mcpConfigFileName)
 

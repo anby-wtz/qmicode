@@ -1,4 +1,4 @@
-package cli
+package shell
 
 import (
 	"context"
@@ -12,10 +12,10 @@ import (
 	"qmicode-go/app/appmcp"
 	"qmicode-go/app/config"
 	appmc "qmicode-go/app/modelconfig"
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/command"
-	"qmicode-go/cli/term"
 	"qmicode-go/codelib/agent"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/command"
+	"qmicode-go/shell/term"
 	"slices"
 	"strings"
 	"time"

@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"qmicode-go/app/chatgpt_runtime"
-	"qmicode-go/cli/appstate"
-	"qmicode-go/cli/term"
+	"qmicode-go/shell/appstate"
+	"qmicode-go/shell/term"
 )
 
 func printChatGPTModels(models []chatgpt_runtime.ModelInfo) {

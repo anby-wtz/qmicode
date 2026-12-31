@@ -7,14 +7,14 @@ import (
 	"os"
 	chatgpt "qmicode-go/app/chatgpt_runtime"
 	"qmicode-go/app/config"
-	"qmicode-go/cli"
-	"qmicode-go/cli/appstate"
 	"qmicode-go/gui"
+	"qmicode-go/shell"
+	"qmicode-go/shell/appstate"
 
 	"github.com/otiai10/copy"
 )
 
-const helpStr = `Usage: qmicode [cli|chatgpt|codex|oauth|install|gui|help]`
+const helpStr = `Usage: qmicode [shell|chatgpt|codex|oauth|install|gui|help]`
 
 func main() {
 	if len(os.Args) > 1 {
@@ -33,10 +33,10 @@ func main() {
 			}
 			fmt.Printf("Install qmicode successfully!\n")
 			os.Exit(0)
-		case "cli":
-			runCLI(appstate.ModeOpenAI)
+		case "shell":
+			runShell(appstate.ModeOpenAI)
 		case "chatgpt", "codex":
-			runCLI(appstate.ModeChatGPT)
+			runShell(appstate.ModeChatGPT)
 		case "gui":
 			gui.Start()
 			return
@@ -51,11 +51,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	runCLI(appstate.ModeOpenAI)
+	runShell(appstate.ModeOpenAI)
 }
 
-func runCLI(mode appstate.Mode) {
-	if err := cli.Start(mode); err != nil {
+func runShell(mode appstate.Mode) {
+	if err := shell.Start(mode); err != nil {
 		if errors.Is(err, chatgpt.ErrNotSignedIn) {
 			fmt.Fprintf(os.Stderr, "Failed: %s\nRun `qmicode oauth chatgpt` to sign in first.\n", err.Error())
 			os.Exit(1)
