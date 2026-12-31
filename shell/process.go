@@ -28,6 +28,7 @@ var ORDER = map[string]string{
 	"ORDER_LOAD_AGENT":     "/lagent",
 	"ORDER_LIST_AGENT":     "/lsagent",
 	"ORDER_UNDO":           "/undo", // undo last message
+	"ORDER_SET_RUNTIME":    "/setrt",
 
 	"ATTACH_IMAGE": "/attimg",
 }
@@ -92,6 +93,9 @@ func process_special_input(app *appstate.App, input string) bool {
 
 	case ORDER["ORDER_UNDO"]:
 		return command.Undo(app)
+
+	case ORDER["ORDER_SET_RUNTIME"]:
+		return command.SetRuntime(app)
 
 	case ORDER["ATTACH_IMAGE"]:
 		return command.AttachImage(app)
