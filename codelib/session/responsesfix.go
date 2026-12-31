@@ -103,16 +103,18 @@ func assistantOutputMessage(text string) responses.ResponseInputItemUnionParam {
 }
 
 // reasoningItem 把会话中保存的推理文本转换为 reasoning 输入条目，随历史回传。
-// 目标协议的 reasoning 条目在 content 字段携带 reasoning_text 部件，
-// 没有 id 字段，也不接受 summary 与 encrypted_content，
-// 服务端会把纯文本 content 合并进相邻的 assistant 消息。
-// openai-go 的 ResponseReasoningItemParam 没有 Content 字段，
-// 且 id、summary 字段与协议不符，因此用 SetExtraFields 注入 content 并用 Omit 去掉 id。
 func reasoningItem(text string) responses.ResponseInputItemUnionParam {
-	item := responses.ResponseReasoningItemParam{}
+	item := responses.ResponseReasoningItemParam{
+		Summary: []responses.ResponseReasoningItemSummaryParam{
+			{
+				Type: "summary_text",
+				Text: text,
+			},
+		}, // summary：适配Kimi API、Moark Kimi模型
+	}
 	item.SetExtraFields(map[string]any{
 		"content": []map[string]any{
-			{"type": "reasoning_text", "text": text},
+			{"type": "reasoning_text", "text": text}, // reasoning_text：适配DeepSeek API、Moark DeepSeek模型、Strata引擎、LM Studio引擎
 		},
 		"id": param.Omit,
 	})

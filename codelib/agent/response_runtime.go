@@ -139,8 +139,17 @@ func extractOutput(resp *responses.Response) (content string, reasoning string, 
 				content += part.AsOutputText().Text
 			}
 		case "reasoning":
-			for _, summary := range item.Summary {
-				reasoning += summary.Text
+			// For LM Studio and Strata, reasoning写在content里面
+			for _, reason := range item.Content {
+				if reason.Type == "reasoning_text" {
+					reasoning += reason.Text
+				}
+			}
+			// For Moark, reasoning写在summary里面
+			if reasoning == "" {
+				for _, reason := range item.Summary {
+					reasoning += reason.Text
+				}
 			}
 		case "function_call":
 			calls = append(calls, item.AsFunctionCall())

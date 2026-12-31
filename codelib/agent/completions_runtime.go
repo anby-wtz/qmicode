@@ -237,6 +237,7 @@ func (r *OpenAIRuntime) ExecuteTools(ctx context.Context, ag Agent, ts []ToolCal
 		}
 
 		res, human, err := t.CallExecFunc(ctx, args)
+		var tmp *session.LLMMessage
 		if len(res.Images) > 0 {
 			t := "Current Runtime Does NOT Support Image Result"
 			human = "Current Runtime Does NOT Support Image Result"
@@ -253,10 +254,12 @@ func (r *OpenAIRuntime) ExecuteTools(ctx context.Context, ag Agent, ts []ToolCal
 				Text: &t,
 			})
 			sess.AddMessage(r)
+			goto Skip
 		}
-		aftermsgfunc(human, err)
+		tmp, _ = session.NewToolCallMessage(tc.ID, res)
+		sess.AddMessage(tmp)
 	Skip:
-
+		aftermsgfunc(human, err)
 		if ctx.Err() != nil {
 			interrupted = true // 工具执行期间被中断：剩余工具在下一轮循环标记为 Aborted
 		}

@@ -69,9 +69,9 @@ func HoldAssistantMessage(content *LLMMessageContent) openai.ChatCompletionMessa
 	if content.Reasoning != nil {
 		res.OfAssistant.SetExtraFields(
 			map[string]any{
-				"reasoning":         *content.Reasoning,
-				"reasoning_content": *content.Reasoning,
-			}, // 兼容两个字段
+				"reasoning":         *content.Reasoning, // 这个给LM Studio用
+				"reasoning_content": *content.Reasoning, // 这个给其他国内接口用
+			},
 		)
 	}
 	if len(content.ToolCalls) > 0 {
