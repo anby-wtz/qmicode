@@ -52,7 +52,7 @@ Real Environment and Need Confirm Tool Call will be Set.
 
 在QmiCode中，Usage显示代表的是上下文用量，而不是整个会话以来的总用量。用户需要根据模型实际支持上下文长度大小进行手动压缩。压缩命令为`/compact`
 
-可以通过`/rensess`重命名会话、`/newsess`新建会话、`/lssess`列出所有会话、`/lsess`加载会话等，其他斜杠命令见第4章。需要注意的是，由于Windows文件名的特性，在Windows上使用时，必须重命名每个需要的会话，且不能保留空格。否则将保存失败。
+可以通过`/rensess`重命名会话、`/newsess`新建会话、`/lssess`列出所有会话、`/lsess`加载会话等，其他斜杠命令见第4章。需要注意的是，在Windows下，重命名会话时，会话名中不能包含空格等Windows不允许的特殊字符。
 
 ## 2. 介绍
 

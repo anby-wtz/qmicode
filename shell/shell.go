@@ -16,9 +16,9 @@ import (
 	"qmicode-go/shell/appstate"
 	"qmicode-go/shell/command"
 	"qmicode-go/shell/term"
+	shellutils "qmicode-go/shell/utils"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/mattn/go-colorable"
 	"github.com/nyaosorg/go-readline-ny"
@@ -219,7 +219,7 @@ func Start(mode appstate.Mode) error {
 
 	defer app.Ag.Destroy()
 
-	app.Sess = app.Ag.GetInitLLMSession(time.Unix(time.Now().Unix(), 0).Format("2006-01-02 15:04:05"))
+	app.Sess = app.Ag.GetInitLLMSession(shellutils.GetDefaultSessionName())
 
 	if mode == appstate.ModeOpenAI {
 		app.ModelName, err = appmc.LoadDefaultModel(&app.Model, conf)

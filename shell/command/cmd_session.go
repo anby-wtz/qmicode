@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
-	"time"
 
 	appsess "qmicode-go/app/session"
 	"qmicode-go/codelib/agent"
 	"qmicode-go/codelib/session"
 	"qmicode-go/shell/appstate"
 	"qmicode-go/shell/term"
+	shellutils "qmicode-go/shell/utils"
 )
 
 func color(role string) string {
@@ -160,7 +160,7 @@ T:
 
 // NewSession 处理 /newsess：创建新会话。
 func NewSession(app *appstate.App) bool {
-	app.Sess = app.Ag.GetInitLLMSession(time.Unix(time.Now().Unix(), 0).Format("2006-01-02 15:04:05"))
+	app.Sess = app.Ag.GetInitLLMSession(shellutils.GetDefaultSessionName())
 	fmt.Printf("%sNew session created!%s\n", term.Green, term.Reset)
 	return false
 }
