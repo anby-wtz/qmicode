@@ -176,7 +176,9 @@ func (r *OpenAIResponsesRuntime) Request(ctx context.Context, ag Agent, config m
 	var reasoning string
 
 	prevCallback := result
+	outputCount := 0
 	result = func(s string, t LLMChunkContentType) {
+		outputCount++
 		switch t {
 		case ContentAnswer:
 			partialContent += s
@@ -198,7 +200,11 @@ func (r *OpenAIResponsesRuntime) Request(ctx context.Context, ag Agent, config m
 	if err != nil {
 		if errors.Is(err, ErrInterrupted) && (partialContent != "" || reasoning != "") {
 			// 用户中断：保留已产出的部分输出为一条 assistant message（不保存未完成的 tool_calls，避免产生非法会话）
-			sess.AddMessage(session.NewAssistantMessage(partialContent, &reasoning, []session.LLMToolCall{}))
+			sess.AddMessage(session.NewAssistantMessage(partialContent, &reasoning, []session.LLMToolCall{},
+				&session.LLMMessageStatistics{
+					Output:  outputCount, // 这里只能确定输出token，无法确定输入token
+					ModelId: config.Model,
+				}))
 		}
 		return nil, err
 	}
@@ -213,7 +219,18 @@ func (r *OpenAIResponsesRuntime) Request(ctx context.Context, ag Agent, config m
 	}
 
 	tcs := responses2toolcall(calls)
-	sess.AddMessage(session.NewAssistantMessage(content, &itemReasoning, openai2toolcall(tcs)))
+	usage := resp.Usage
+	inputTokens := usage.InputTokens
+	outputTokens := usage.OutputTokens
+	cacheTokens := usage.InputTokensDetails.CachedTokens
+	inputTokens -= cacheTokens // 从输入token中扣除缓存token
+	sess.AddMessage(session.NewAssistantMessage(content, &itemReasoning, openai2toolcall(tcs),
+		&session.LLMMessageStatistics{
+			CachedInput: int(cacheTokens),
+			Input:       int(inputTokens),
+			Output:      int(outputTokens),
+			ModelId:     config.Model,
+		}))
 
 	if len(tcs) > 0 {
 		return tcs, nil

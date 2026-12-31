@@ -38,7 +38,7 @@ func newClient(config modelconfig.ModelConfig) openai.Client {
 }
 
 // collectStream 消费一次流式补全：分发 chunk（reasoning / answer）、累积结果，
-// 并返回最终的 message 与 usage。Request 和 Compact 共用此逻辑。
+// 并返回最终的 message、stat 与 usage。Request 和 Compact 共用此逻辑。
 func (r *OpenAIRuntime) collectStream(
 	client openai.Client,
 	ctx context.Context,
@@ -46,7 +46,7 @@ func (r *OpenAIRuntime) collectStream(
 	messages []openai.ChatCompletionMessageParamUnion,
 	tools []openai.ChatCompletionToolParam,
 	result ChunkResultFuncCallback,
-) (*openai.ChatCompletionMessage, int, error) {
+) (*openai.ChatCompletionMessage, *session.LLMMessageStatistics, int, error) {
 	params := openai.ChatCompletionNewParams{
 		Model:    config.Model,
 		Messages: messages,
@@ -94,15 +94,25 @@ func (r *OpenAIRuntime) collectStream(
 	}
 
 	if ctx.Err() != nil {
-		return nil, 0, ErrInterrupted
+		return nil, &session.LLMMessageStatistics{}, 0, ErrInterrupted
 	}
 	if err := stream.Err(); err != nil {
-		return nil, 0, err
+		return nil, &session.LLMMessageStatistics{}, 0, err
 	}
 
 	msg := acc.Choices[0].Message
 	usage := int(acc.Usage.TotalTokens)
-	return &msg, usage, nil
+	inputToken := int(acc.Usage.PromptTokens)
+	outputToken := int(acc.Usage.CompletionTokens)
+	// 处理缓存输入
+	cacheToken := int(acc.Usage.PromptTokensDetails.CachedTokens)
+	inputToken -= cacheToken
+	return &msg, &session.LLMMessageStatistics{
+		CachedInput: cacheToken,
+		Input:       inputToken,
+		Output:      outputToken,
+		ModelId:     config.Model,
+	}, usage, nil
 }
 
 func (r *OpenAIRuntime) buildTools(ag Agent) []openai.ChatCompletionToolParam {
@@ -143,7 +153,9 @@ func (r *OpenAIRuntime) Request(ctx context.Context, ag Agent, config modelconfi
 	var reasoning string
 
 	prevCallback := result
+	outputCount := 0
 	result = func(s string, t LLMChunkContentType) {
+		outputCount++
 		switch t {
 		case ContentAnswer:
 			partialContent += s
@@ -160,16 +172,20 @@ func (r *OpenAIRuntime) Request(ctx context.Context, ag Agent, config modelconfi
 	if err != nil {
 		return nil, err
 	}
-	msg, usage, err := r.collectStream(client, ctx, config, msgRaw, r.buildTools(ag), result)
+	msg, stat, usage, err := r.collectStream(client, ctx, config, msgRaw, r.buildTools(ag), result)
 	if err != nil {
 		if errors.Is(err, ErrInterrupted) && (partialContent != "" || reasoning != "") {
 			// 用户中断：保留已产出的部分输出为一条 assistant message（不保存未完成的 tool_calls，避免产生非法会话）
-			sess.AddMessage(session.NewAssistantMessage(partialContent, &reasoning, []session.LLMToolCall{}))
+			sess.AddMessage(session.NewAssistantMessage(partialContent, &reasoning, []session.LLMToolCall{},
+				&session.LLMMessageStatistics{
+					Output:  outputCount,
+					ModelId: config.Model,
+				}))
 		}
 		return nil, err
 	}
 
-	sess.AddMessage(session.NewAssistantMessage(msg.Content, &reasoning, openai2toolcall(msg.ToolCalls)))
+	sess.AddMessage(session.NewAssistantMessage(msg.Content, &reasoning, openai2toolcall(msg.ToolCalls), stat))
 
 	if len(msg.ToolCalls) > 0 {
 		return msg.ToolCalls, nil
@@ -261,7 +277,7 @@ func (r *OpenAIRuntime) Compact(ctx context.Context, ag Agent, config modelconfi
 		return err
 	}
 
-	msg, _, err := r.collectStream(client, ctx, config, []openai.ChatCompletionMessageParamUnion{
+	msg, _, _, err := r.collectStream(client, ctx, config, []openai.ChatCompletionMessageParamUnion{
 		openai.SystemMessage(ag.GetCompactPrompt()),
 		openai.UserMessage(msgstr),
 	}, nil, result)

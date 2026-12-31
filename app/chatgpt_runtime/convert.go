@@ -290,6 +290,10 @@ func responseReasoningItems(msg *ai.Message) []reasoningItem {
 	return items
 }
 
-func usageTotal(usage ai.Usage) int {
-	return usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite
+func usageTotal(usage ai.Usage) (int, *session.LLMMessageStatistics) {
+	return usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite, &session.LLMMessageStatistics{
+		Input:       usage.Input,
+		Output:      usage.Output,
+		CachedInput: usage.CacheRead,
+	}
 }

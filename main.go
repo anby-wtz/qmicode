@@ -10,11 +10,12 @@ import (
 	"qmicode-go/gui"
 	"qmicode-go/shell"
 	"qmicode-go/shell/appstate"
+	"qmicode-go/stat"
 
 	"github.com/otiai10/copy"
 )
 
-const helpStr = `Usage: qmicode [shell|chatgpt|codex|oauth|install|gui|help]`
+const helpStr = `Usage: qmicode [shell|chatgpt|codex|oauth|install|gui|stat|help]`
 
 func main() {
 	if len(os.Args) > 1 {
@@ -42,6 +43,14 @@ func main() {
 			return
 		case "oauth":
 			runOAuth()
+		case "stat":
+			s, err := stat.Stat(config.DefaultConfig)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to make statistics: %s\n", err.Error())
+				os.Exit(1)
+			}
+			fmt.Print(s)
+			os.Exit(0)
 		case "help":
 			fmt.Println(helpStr)
 			os.Exit(0)

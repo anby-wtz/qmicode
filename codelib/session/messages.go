@@ -22,6 +22,19 @@ type LLMMessage struct {
 	Role    string             `json:"role"`
 	Content *LLMMessageContent `json:"content"`
 	Extra   map[string]any     `json:"extra,omitempty"` // 附加信息
+	/* 统计系统：统计一次assistant消息的token数，用于统计和计费
+	 * 只有assistant才涉及到token的产生
+	 * 统计要计入实际参与请求的模型ID */
+	Statistics *LLMMessageStatistics `json:"statistics,omitempty"` // 统计信息
+
+}
+
+type LLMMessageStatistics struct {
+	CachedInput int `json:"cached_input,omitempty"` // 缓存输入token数
+	Input       int `json:"input,omitempty"`        // 输入token数
+	Output      int `json:"output,omitempty"`       // 输出token数
+
+	ModelId string `json:"model_id,omitempty"` // 使用的模型ID
 }
 
 // 内容类型
@@ -66,7 +79,7 @@ func NewUserMessage(text *string, image []string) *LLMMessage {
 	return res
 }
 
-func NewAssistantMessage(content string, reasoning *string, toolCalls []LLMToolCall) *LLMMessage {
+func NewAssistantMessage(content string, reasoning *string, toolCalls []LLMToolCall, usage *LLMMessageStatistics) *LLMMessage {
 	return &LLMMessage{
 		Type: LLMMessageTypeSession,
 		Role: "assistant",
@@ -75,6 +88,7 @@ func NewAssistantMessage(content string, reasoning *string, toolCalls []LLMToolC
 			Reasoning: reasoning,
 			ToolCalls: toolCalls,
 		},
+		Statistics: usage, // 统计信息
 	}
 }
 

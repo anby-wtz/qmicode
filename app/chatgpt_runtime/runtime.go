@@ -111,7 +111,8 @@ func (r *Runtime) Request(ctx context.Context, ag agent.Agent, cfg coremc.ModelC
 	msg, answer, reasoning, err := r.stream(ctx, cfg.Model, messages, opts, result)
 	if err != nil {
 		if errors.Is(err, agent.ErrInterrupted) && (answer != "" || reasoning != "") {
-			sess.AddMessage(session.NewAssistantMessage(answer, &reasoning, []session.LLMToolCall{}))
+			// 这里用空统计，鬼知道ChatGPT的隐藏思维链有多少token
+			sess.AddMessage(session.NewAssistantMessage(answer, &reasoning, []session.LLMToolCall{}, &session.LLMMessageStatistics{ModelId: cfg.Model}))
 		}
 		return nil, err
 	}
@@ -125,7 +126,10 @@ func (r *Runtime) Request(ctx context.Context, ag agent.Agent, cfg coremc.ModelC
 		thoughts = reasoning
 	}
 
-	assistant := session.NewAssistantMessage(content, &thoughts, toSessionToolCalls(tcs))
+	var stat *session.LLMMessageStatistics
+	sess.Usage, stat = usageTotal(msg.Usage)
+
+	assistant := session.NewAssistantMessage(content, &thoughts, toSessionToolCalls(tcs), stat)
 	setReasoningItems(assistant, responseReasoningItems(msg))
 	sess.AddMessage(assistant)
 
@@ -133,7 +137,6 @@ func (r *Runtime) Request(ctx context.Context, ag agent.Agent, cfg coremc.ModelC
 		return tcs, nil
 	}
 
-	sess.Usage = usageTotal(msg.Usage)
 	return nil, nil
 }
 
