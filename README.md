@@ -52,9 +52,27 @@ Real Environment and Need Confirm Tool Call will be Set.
 
 在QmiCode中，Usage显示代表的是上下文用量，而不是整个会话以来的总用量。用户需要根据模型实际支持上下文长度大小进行手动压缩。压缩命令为`/compact`
 
-可以通过`/rensess`重命名会话、`/newsess`新建会话、`/lssess`列出所有会话、`/lsess`加载会话等，其他斜杠命令见第4章。需要注意的是，在Windows下，重命名会话时，会话名中不能包含空格等Windows不允许的特殊字符。
+可以通过`/rensess`重命名会话、`/newsess`新建会话、`/lssess`列出所有会话、`/lsess`加载会话等，其他斜杠命令见第5章。需要注意的是，在Windows下，重命名会话时，会话名中不能包含空格等Windows不允许的特殊字符。
 
-## 2. 介绍
+## 2. 命令行参数
+
+无参数运行时，程序默认进入 OpenAI 模式的 shell。全局标志包括帮助标志和版本标志，分别为`-h`、`--help`和`--version`。输入`qmicode --help`可以查看全部命令，输入某个命令后跟`--help`可以查看该命令的参数说明。
+
+各子命令的功能如下：
+
+| 命令 | 说明 |
+| --- | --- |
+| `qmicode shell` | 进入 OpenAI 模式的 shell |
+| `qmicode chatgpt`、`qmicode codex` | 进入 ChatGPT 模式的 shell，二者等价 |
+| `qmicode install` | 安装通用 Agent，并尝试为当前登录 shell 注册补全 |
+| `qmicode gui` | 启动图形界面 |
+| `qmicode oauth <provider>` | 进行服务商登录授权，当前仅支持`chatgpt` |
+| `qmicode stat [YYYY-MM-DD]` | 统计全部会话的 Token 用量；带日期时只统计该日期及之后的消息 |
+| `qmicode completion [<shell>]` | 显示 shell 补全的激活命令 |
+
+`install` 只为 Bash、Zsh 和 Fish 注册补全。注册失败时，程序只打印警告，不影响 Agent 的安装。也可以手动运行`qmicode completion --install`把激活行写入对应初始化文件；不带`--install`时，程序只打印激活命令供手动粘贴。Windows 下暂不支持 shell 补全。
+
+## 3. 介绍
 
 目前市面上有很多Agent框架，如Claude Code、Codex、OpenCode等。然而，这些框架有如下几个问题：
 
@@ -73,7 +91,7 @@ QmiCode的关键哲学在于：
 - 框架配置与项目工作目录分离；
 - 系统提示词、工具定义等上下文资源高度可插拔。
 
-### 2.1 框架配置与项目工作目录分离
+### 3.1 框架配置与项目工作目录分离
 
 主流的Agent框架将配置文件放在项目工作目录中，例如`.claude`、`.codex`、`.opencode`等。这带来了项目配置耦合、仓库不干净的问题。仓库的目的是存放项目代码，而不是配置信息。
 
@@ -81,7 +99,7 @@ QmiCode采用`<config_dir>/agents`来组织Agent配置，用户可以创建多�
 
 主流开发框架认为，将配置放在项目目录中是合理的，因为这便于进行团队合作。但QmiCode认为，框架配置与代码仓库是两个不同的概念，应该分开管理。面对团队协作的需要，应当通过拷贝或共享Agent实现，而不是将配置信息混入代码仓库。
 
-### 2.2 系统提示词、工具定义等上下文资源高度可插拔
+### 3.2 系统提示词、工具定义等上下文资源高度可插拔
 
 QmiCode将系统提示词、工具定义等上下文资源高度可插拔，通过Agent进行管理。用户可以轻松地替换或扩展这些资源。
 
@@ -103,7 +121,7 @@ tools/
 └── skill.lua
 ```
 
-### 2.3 子Agent
+### 3.3 子Agent
 
 主流Agent框架通过工具支持子Agent，但QmiCode不实现直接的子Agent功能。这是出于子Agent并不提供新能力，反而增加成本的考虑。父代理通常会在子代理完工之后审查甚至返工，效率提升反而不明显。在多项研究中，发现子代理的能力提升有限，但会增加成本。
 
@@ -111,11 +129,11 @@ tools/
 
 QmiCode可能会在后期的版本更新中，通过Agent利用Bash工具主动调用qmicode cli实现子Agent功能。由于将其直接放入内置工具缺乏实际意义，因此不直接实现。通过这种方式，一是避免了复杂的实现，二是可以避免Agent在没有要求的情况下滥用子代理。
 
-## 3. Agent配置
+## 4. Agent配置
 
 Agent配置需要在qmicode的Agent配置目录中进行配置。配置目录通常为`~/.config/qmicode/agents`或`%USERPROFILE%\.config\qmicode\agents`。在该目录下，用户可以创建多个Agent进行使用。
 
-### 3.1 Agent目录结构
+### 4.1 Agent目录结构
 
 QmiCode的全局配置目录为`~/.config/qmicode`。Windows上的配置目录为`%USERPROFILE%\.config\qmicode`。Agent、模型配置和会话都保存在该目录下：
 
@@ -127,7 +145,7 @@ QmiCode的全局配置目录为`~/.config/qmicode`。Windows上的配置目录�
 └── config.yaml    # 全局配置，记录默认模型与安全配置
 ```
 
-ChatGPT模式的登录凭据与设置文件也保存在该目录下，详见第5章。
+ChatGPT模式的登录凭据与设置文件也保存在该目录下，详见第6章。
 
 每个Agent对应`agents`目录下的一个子目录，目录名即Agent名。`qmicode install`命令会安装一个名为general的默认Agent。Agent目录的内部结构如下：
 
@@ -142,7 +160,7 @@ ChatGPT模式的登录凭据与设置文件也保存在该目录下，详见第5
 
 其中sysprompt、cptprompt和tools三个目录必须存在，否则Agent加载失败。skills目录和mcp.yaml是可选的，缺失时对应功能不可用。
 
-### 3.2 系统提示词组织
+### 4.2 系统提示词组织
 
 系统提示词保存在sysprompt目录中，由多个Markdown文件组织而成。Agent加载时，系统按文件名的字典序读取目录中的全部`.md`文件，忽略子目录，依次拼接文件内容，将结果作为系统提示词。压缩提示词的组织方式相同，保存在cptprompt目录中，在`/compact`压缩上下文时使用。
 
@@ -157,13 +175,13 @@ sysprompt/
 
 通过`/lagent`切换Agent后，系统提示词与压缩提示词随新Agent重新加载。
 
-### 3.3 工具定义
+### 4.3 工具定义
 
 QmiCode使用Lua脚本定义工具。工具的Lua脚本定义于Agent目录的`tools`子目录中。详见[luatool.md](docs/luatool.md)。一个脚本可以定义多个工具，系统在Agent启动时统一加载，工具随即可供模型调用。
 
 用户可以自行编写Lua脚本扩展工具。在QmiCode提供的general Agent下，已经内置了文件操作、终端和Skill工具，它们分别定义于fileops.lua、bash.lua和skill.lua三个脚本中。
 
-### 3.4 Skill
+### 4.4 Skill
 
 Skill是面向特定任务类型的领域指令集合。Skill保存在Agent目录的skills目录中，每个Skill对应一个子目录，子目录名即Skill名：
 
@@ -193,7 +211,7 @@ Agent平时只看到各Skill的名称与描述，任务与某个Skill匹配时�
 
 Skill功能完全由skill.lua实现，QmiCode框架本身不提供任何Skill支持，Skill的发现、解析与加载全部由skill.lua完成。因此，在自定义Agent中使用Skill时，必须将skill.lua复制到该Agent的tools目录中，否则Agent无法发现与加载任何Skill。
 
-### 3.5 MCP
+### 4.5 MCP
 
 每个Agent可以在其目录下的mcp.yaml中配置MCP服务器。`qmicode install`会从general Agent的mcp.yaml.example复制生成mcp.yaml。该文件不存在时，系统视为该Agent未配置MCP，加载时直接跳过。
 
@@ -217,7 +235,7 @@ local:
 
 Agent启动或切换时，系统连接全部已配置的MCP服务器，并将其工具注册到Agent中。这些工具与Lua工具一样可供模型调用。
 
-## 4. 斜杠命令
+## 5. 斜杠命令
 
 在shell中输入以`/`开头的内容会被识别为命令。可用的斜杠命令如下：
 
@@ -253,7 +271,7 @@ Agent启动或切换时，系统连接全部已配置的MCP服务器，并将其
 - /attimg：可以连续多次使用以附加多张图片，发送消息后附件列表清空。
 - /setrt：可以设置`openai`和`responses`两个运行时，分别对应`chat/completions` API和`responses` API。 后者支持在工具调用时读取图片。
 
-## 5. ChatGPT订阅支持
+## 6. ChatGPT订阅支持
 
 QmiCode支持直接使用ChatGPT账号订阅作为模型来源，无需配置API Key。入口命令为`qmicode chatgpt`和`qmicode codex`，二者等价，均进入ChatGPT模式。
 
@@ -275,7 +293,7 @@ ChatGPT模式与默认模式的差异如下：
 
 未登录或登录过期时，程序显示未登录错误，重新运行`qmicode oauth chatgpt`即可。
 
-## 6. 统计
+## 7. 统计
 
 QmiCode会在每个对话文件的每条AI的消息上进行Token统计，包括缓存输入、输入和输出Token的量，以及模型ID。
 

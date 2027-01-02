@@ -16,18 +16,20 @@ import (
 	"qmicode-go/stat"
 
 	"github.com/alecthomas/kong"
+	kongcompletion "github.com/jotaen/kong-completion"
 	"github.com/otiai10/copy"
 )
 
 type CLI struct {
 	Version kong.VersionFlag `help:"Print version and exit."`
 
-	Shell   ShellCmd   `cmd:"" default:"1" help:"Start the shell in OpenAI mode."`
-	ChatGPT ChatGPTCmd `cmd:"" name:"chatgpt" aliases:"codex" help:"Start the shell in ChatGPT mode."`
-	Install InstallCmd `cmd:"" help:"Install the general agent."`
-	GUI     GUICmd     `cmd:"" help:"Start the graphical interface."`
-	OAuth   OAuthCmd   `cmd:"" name:"oauth" help:"Sign in with a provider."`
-	Stat    StatCmd    `cmd:"" help:"Show token usage statistics for all sessions."`
+	Shell      ShellCmd      `cmd:"" default:"1" help:"Start the shell in OpenAI mode."`
+	ChatGPT    ChatGPTCmd    `cmd:"" name:"chatgpt" aliases:"codex" help:"Start the shell in ChatGPT mode."`
+	Install    InstallCmd    `cmd:"" help:"Install the general agent."`
+	GUI        GUICmd        `cmd:"" help:"Start the graphical interface."`
+	OAuth      OAuthCmd      `cmd:"" name:"oauth" help:"Sign in with a provider."`
+	Stat       StatCmd       `cmd:"" help:"Show token usage statistics for all sessions."`
+	Completion CompletionCmd `cmd:"" help:"Outputs shell code for initialising tab completions"`
 }
 
 type ShellCmd struct{}
@@ -53,7 +55,38 @@ func (*InstallCmd) Run() error {
 	if err := config.EnsureMcpConfig(generalAgentPath); err != nil {
 		return fmt.Errorf("failed to create mcp config: %w", err)
 	}
+	autoRegisterCompletions()
 	fmt.Println("Install qmicode successfully!")
+	return nil
+}
+
+// CompletionCmd 在 kong-completion 的命令上增加自动写入初始化文件的选项。
+type CompletionCmd struct {
+	kongcompletion.Completion
+	Install bool `short:"i" name:"install" help:"Write the activation command to your shell init file instead of printing it."`
+}
+
+func (c *CompletionCmd) Run(ctx *kong.Context) error {
+	if !c.Install {
+		return c.Completion.Run(ctx)
+	}
+	shellName := c.Shell
+	if shellName == "" {
+		detected, err := detectShell()
+		if err != nil {
+			return err
+		}
+		shellName = detected
+	}
+	already, err := installCompletionRegistration(ctx.Model.Name, shellName)
+	if err != nil {
+		return fmt.Errorf("failed to write completion activation: %w", err)
+	}
+	if already {
+		fmt.Printf("Tab completion is already registered for %s.\n", shellName)
+		return nil
+	}
+	fmt.Printf("Tab completion registered for %s. Start a new shell or source your init file to activate it.\n", shellName)
 	return nil
 }
 
@@ -105,11 +138,13 @@ func (c *StatCmd) Run() error {
 func main() {
 	var cli CLI
 	parser := kong.Must(&cli,
-		kong.Name("qmicode"),
+		kong.Name(programName),
 		kong.Description("A lightweight general-purpose agent framework."),
 		kong.Vars{"version": codelib.Version},
 		kong.ShortUsageOnError(),
 	)
+	// 先拦截补全请求，再解析参数，使候选由 Kong 模型动态生成。
+	kongcompletion.Register(parser)
 	ctx, err := parser.Parse(os.Args[1:])
 	parser.FatalIfErrorf(err)
 	if err := ctx.Run(); err != nil {

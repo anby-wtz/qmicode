@@ -6,6 +6,7 @@ require (
 	github.com/alecthomas/kong v1.17.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/gotk3/gotk3 v0.6.5-0.20251124190141-e7a9e823ca35
+	github.com/jotaen/kong-completion v0.0.15
 	github.com/kerimovok/go-lua-converter v1.0.0
 	github.com/mattn/go-colorable v0.1.15
 	github.com/modelcontextprotocol/go-sdk v1.8.0
@@ -13,6 +14,7 @@ require (
 	github.com/openai/openai-go v1.12.0
 	github.com/oscarhealth/gopher-luar v0.0.0-20170406142453-3e9dd995c679
 	github.com/otiai10/copy v1.14.1
+	github.com/riywo/loginshell v0.0.0-20200815045211-7d26008be1ab
 	github.com/sonnes/gopi v0.0.4
 	github.com/sonnes/gopi/pkg/ai/chatgpt v0.0.4
 	github.com/yuin/gopher-lua v1.1.2
@@ -24,6 +26,8 @@ require (
 require (
 	github.com/clipperhouse/uax29/v2 v2.6.0 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
+	github.com/hashicorp/errwrap v1.1.0 // indirect
+	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
 	github.com/mattn/go-runewidth v0.0.23 // indirect
 	github.com/mattn/go-tty v0.0.7 // indirect
@@ -31,6 +35,7 @@ require (
 	github.com/nyaosorg/go-ttyadapter v0.6.2 // indirect
 	github.com/openai/openai-go/v3 v3.66.0 // indirect
 	github.com/otiai10/mint v1.6.3 // indirect
+	github.com/posener/complete v1.2.3 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sonnes/gopi/pkg/ai/openai v0.0.4 // indirect
