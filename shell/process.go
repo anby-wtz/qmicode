@@ -2,113 +2,115 @@ package shell
 
 import (
 	"fmt"
-	"strings"
 
 	"qmicode-go/shell/appstate"
 	"qmicode-go/shell/command"
 	"qmicode-go/shell/term"
 )
 
-var ORDER = map[string]string{
-	"ORDER_EXIT":           "/exit",
-	"ORDER_QUIT":           "/quit",
-	"ORDER_SET_MODEL":      "/setmodel",
-	"ORDER_LOAD_MODEL":     "/lmodel",
-	"ORDER_LIST_MODEL":     "/lsmodel",
-	"ORDER_REMOVE_MODEL":   "/rmmodel",
-	"ORDER_SHOW_MODEL":     "/shmodel",
-	"ORDER_SET_SAFE":       "/setsafe",
-	"ORDER_SHOW_SAFE":      "/shsafe",
-	"ORDER_COMPACT":        "/compact",
-	"ORDER_SHOW_SESSION":   "/shsess",
-	"ORDER_LIST_SESSION":   "/lssess",
-	"ORDER_LOAD_SESSION":   "/lsess",
-	"ORDER_RENAME_SESSION": "/rensess",
-	"ORDER_NEW_SESSION":    "/newsess",
-	"ORDER_LOAD_AGENT":     "/lagent",
-	"ORDER_LIST_AGENT":     "/lsagent",
-	"ORDER_UNDO":           "/undo", // undo last message
-	"ORDER_SET_RUNTIME":    "/setrt",
-
-	"ATTACH_IMAGE": "/attimg",
+// SlashCommandNames 是首级补全使用的斜杠命令列表，顺序即显示顺序。
+// /debugshsess 为调试命令，不进入首级补全，但仍可直接执行。
+var SlashCommandNames = []string{
+	"/exit",
+	"/quit",
+	"/setmodel",
+	"/lmodel",
+	"/lsmodel",
+	"/rmmodel",
+	"/shmodel",
+	"/setsafe",
+	"/shsafe",
+	"/compact",
+	"/shsess",
+	"/lssess",
+	"/lsess",
+	"/rensess",
+	"/newsess",
+	"/lagent",
+	"/lsagent",
+	"/undo",
+	"/setrt",
+	"/attimg",
 }
 
-const (
-	ORDER_DEBUG_SHOW_SESSION = "/debugshsess"
-)
+const debugShowSessionCommand = "/debugshsess"
 
 // process_special_input 只负责把输入分派给 command 包中对应的处理函数。
 // 返回 true 表示不是命令、应按普通对话继续处理。
 func process_special_input(app *appstate.App, input string) bool {
-	switch input {
-	case ORDER["ORDER_EXIT"], ORDER["ORDER_QUIT"]:
-		return command.Exit(app)
-
-	case ORDER["ORDER_SET_MODEL"]:
-		return command.SetModel(app)
-
-	case ORDER["ORDER_LOAD_MODEL"]:
-		return command.LoadModel(app)
-
-	case ORDER["ORDER_LIST_MODEL"]:
-		return command.ListModel(app)
-
-	case ORDER["ORDER_REMOVE_MODEL"]:
-		return command.RemoveModel(app)
-
-	case ORDER["ORDER_SHOW_MODEL"]:
-		return command.ShowModel(app)
-
-	case ORDER["ORDER_SET_SAFE"]:
-		return command.SetSafe(app)
-
-	case ORDER["ORDER_SHOW_SAFE"]:
-		return command.ShowSafe(app)
-
-	case ORDER["ORDER_COMPACT"]:
-		return command.Compact(app, resCallback)
-
-	case ORDER["ORDER_SHOW_SESSION"]:
-		return command.ShowSession(app)
-
-	case ORDER["ORDER_LIST_SESSION"]:
-		return command.ListSession(app)
-
-	case ORDER["ORDER_LOAD_SESSION"]:
-		return command.LoadSession(app)
-
-	case ORDER["ORDER_RENAME_SESSION"]:
-		return command.RenameSession(app)
-
-	case ORDER["ORDER_NEW_SESSION"]:
-		return command.NewSession(app)
-
-	case ORDER["ORDER_LOAD_AGENT"]:
-		return command.LoadAgent(app, func(name string) error {
-			return updateCurrentAgent(app, name)
-		})
-
-	case ORDER["ORDER_LIST_AGENT"]:
-		return command.ListAgent(app)
-
-	case ORDER["ORDER_UNDO"]:
-		return command.Undo(app)
-
-	case ORDER["ORDER_SET_RUNTIME"]:
-		return command.SetRuntime(app)
-
-	case ORDER["ATTACH_IMAGE"]:
-		return command.AttachImage(app)
-
-	case ORDER_DEBUG_SHOW_SESSION:
-		return command.DebugShowSession(app)
+	name, args, isCommand, err := parseSlashInput(input)
+	if !isCommand {
+		return true
 	}
-
-	// 用户直接回车时 input 为空，不能取 input[0]
-	if strings.HasPrefix(input, "/") {
-		fmt.Printf("%sUnknown Command%s\n", term.Red, term.Reset)
+	if err != nil {
+		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
 		return false
 	}
 
-	return true
+	switch name {
+	case "/exit", "/quit":
+		return command.Exit(app, args)
+
+	case "/setmodel":
+		return command.SetModel(app, args)
+
+	case "/lmodel":
+		return command.LoadModel(app, args)
+
+	case "/lsmodel":
+		return command.ListModel(app, args)
+
+	case "/rmmodel":
+		return command.RemoveModel(app, args)
+
+	case "/shmodel":
+		return command.ShowModel(app, args)
+
+	case "/setsafe":
+		return command.SetSafe(app, args)
+
+	case "/shsafe":
+		return command.ShowSafe(app, args)
+
+	case "/compact":
+		return command.Compact(app, resCallback, args)
+
+	case "/shsess":
+		return command.ShowSession(app, args)
+
+	case "/lssess":
+		return command.ListSession(app, args)
+
+	case "/lsess":
+		return command.LoadSession(app, args)
+
+	case "/rensess":
+		return command.RenameSession(app, args)
+
+	case "/newsess":
+		return command.NewSession(app, args)
+
+	case "/lagent":
+		return command.LoadAgent(app, func(name string) error {
+			return updateCurrentAgent(app, name)
+		}, args)
+
+	case "/lsagent":
+		return command.ListAgent(app, args)
+
+	case "/undo":
+		return command.Undo(app, args)
+
+	case "/setrt":
+		return command.SetRuntime(app, args)
+
+	case "/attimg":
+		return command.AttachImage(app, args)
+
+	case debugShowSessionCommand:
+		return command.DebugShowSession(app, args)
+	}
+
+	fmt.Printf("%sUnknown Command%s\n", term.Red, term.Reset)
+	return false
 }

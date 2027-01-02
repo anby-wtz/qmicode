@@ -57,7 +57,10 @@ func renderMessages(sess *session.LLMSession) (string, error) {
 
 // Compact 处理 /compact：压缩上下文。
 // result 由 shell 包注入（resCallback），用于流式输出 reasoning/answer。
-func Compact(app *appstate.App, result agent.ChunkResultFuncCallback) bool {
+func Compact(app *appstate.App, result agent.ChunkResultFuncCallback, args []string) bool {
+	if rejectTooManyArgs("Usage: /compact", args, 0) {
+		return false
+	}
 	if err := app.Rt.Compact(context.Background(), app.Ag, app.Model, app.Sess, result); err != nil {
 		if errors.Is(err, agent.ErrInterrupted) {
 			fmt.Printf("\n%s[Interrupted]%s Compact aborted, session unchanged.%s\n", term.Yellow, term.Reset, term.Reset)
@@ -71,13 +74,19 @@ func Compact(app *appstate.App, result agent.ChunkResultFuncCallback) bool {
 }
 
 // ShowSession 处理 /shsess：显示当前会话名。
-func ShowSession(app *appstate.App) bool {
+func ShowSession(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /shsess", args, 0) {
+		return false
+	}
 	fmt.Printf("%sSession name:%s%s\n", term.Magenta, term.Reset, app.Sess.Name)
 	return false
 }
 
 // ListSession 处理 /lssess：列出全部会话，并标记当前会话。
-func ListSession(app *appstate.App) bool {
+func ListSession(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /lssess", args, 0) {
+		return false
+	}
 	names, err := appsess.ListSessions(app.Conf)
 	if err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
@@ -99,14 +108,17 @@ func ListSession(app *appstate.App) bool {
 }
 
 // LoadSession 处理 /lsess：加载会话并重绘历史。
-func LoadSession(app *appstate.App) bool {
-	sessions, err := appsess.ListSessions(app.Conf)
-	var name string
-	if err != nil {
-		name, err = term.Ask("name: ")
-	} else {
-		name, err = term.AskWithCandidates("name: ", sessions)
+// 后置参数为会话名，无参数时交互式追问并提供候选补全。
+func LoadSession(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /lsess <name>", args, 1) {
+		return false
 	}
+	sessions, listErr := appsess.ListSessions(app.Conf)
+	var candidates []string
+	if listErr == nil {
+		candidates = sessions
+	}
+	name, err := argOrAsk(args, 0, "name: ", candidates)
 	if err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
 		return false
@@ -129,7 +141,10 @@ func LoadSession(app *appstate.App) bool {
 }
 
 // Undo 处理 /undo：撤销最后一条消息。
-func Undo(app *appstate.App) bool {
+func Undo(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /undo", args, 0) {
+		return false
+	}
 	if _, err := app.Sess.Undo(); err != nil { // 先不处理undo前user的content
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
 		return false
@@ -139,10 +154,15 @@ func Undo(app *appstate.App) bool {
 }
 
 // RenameSession 处理 /rensess：重命名会话。
-func RenameSession(app *appstate.App) bool {
-	name, err := term.Ask("new name: ")
+// 后置参数为新会话名，无参数时交互式追问。
+func RenameSession(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /rensess <newName>", args, 1) {
+		return false
+	}
+	name, err := argOrAsk(args, 0, "new name: ", nil)
 	if err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
+		return false
 	}
 	if err := appsess.RenameSession(app.Conf, app.Sess, name); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -159,14 +179,20 @@ T:
 }
 
 // NewSession 处理 /newsess：创建新会话。
-func NewSession(app *appstate.App) bool {
+func NewSession(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /newsess", args, 0) {
+		return false
+	}
 	app.Sess = app.Ag.GetInitLLMSession(shellutils.GetDefaultSessionName())
 	fmt.Printf("%sNew session created!%s\n", term.Green, term.Reset)
 	return false
 }
 
 // DebugShowSession 处理 /debugshsess：调试用，打印会话消息摘要。
-func DebugShowSession(app *appstate.App) bool {
+func DebugShowSession(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /debugshsess", args, 0) {
+		return false
+	}
 	res, err := app.Sess.GetMessageString()
 	if err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)

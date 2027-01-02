@@ -44,9 +44,9 @@ Real Environment and Need Confirm Tool Call will be Set.
 (Agent: general, Model: , Usage: 0) > 
 ```
 
-通过`/setmodel`命令设置模型，输入`/setmodel`，会出现交互式设置界面。按照提示输入模型名称、BaseURL、API Key和模型ID等信息即可设置完成。
+通过`/setmodel`命令设置模型，可以直接输入`/setmodel <name> <BaseURL> <ApiKey> <ModelName>`，也可以只输入`/setmodel`进入交互式设置界面。交互式界面会依次询问模型名称、BaseURL、API Key和模型ID等信息。
 
-如果需要，可以通过`/setsafe`设置安全配置，以限制Agent的危险操作。目前可以决定是否在工具调用前询问。输入`/setsafe`，同样会出现交互式设置界面。按照提示输入是否需要在工具调用前询问即可设置完成。
+如果需要，可以通过`/setsafe`设置安全配置，以限制Agent的危险操作。目前可以决定是否在工具调用前询问。可以直接输入`/setsafe y`或`/setsafe n`，也可以只输入`/setsafe`进入交互式设置界面。
 
 设置模型完成后，可以输入提示词，让AI进行操作。需要注意的是，目前shell模式下，提示词需要在单行内结束，暂不支持换行，且不能以`/`开头，否则会被识别为命令而无法发送给AI。
 
@@ -237,38 +237,39 @@ Agent启动或切换时，系统连接全部已配置的MCP服务器，并将其
 
 ## 5. 斜杠命令
 
-在shell中输入以`/`开头的内容会被识别为命令。可用的斜杠命令如下：
+在shell中输入以`/`开头的内容会被识别为命令。需要参数的命令既可以把参数写在命令名之后，也可以只输入命令名进入交互式追问，缺失的参数会依次交互式补齐。无参数命令收到后置参数时拒绝执行并显示用法。可用的斜杠命令如下：
 
 | 命令 | 功能 |
 | --- | --- |
-| /setmodel | 交互式录入新模型信息并保存，设为默认模型 |
-| /lmodel | 按名加载已有模型并设为默认。ChatGPT模式下从远端列表重新选择模型 |
+| /setmodel <name> <BaseURL> <ApiKey> <ModelName> | 录入新模型信息并保存，设为默认模型。只提供前若干个参数时，缺失字段依次交互式补齐 |
+| /lmodel <name> | 按名加载已有模型并设为默认。ChatGPT模式下使用`/lmodel <modelID> [effort]`从远端列表切换模型 |
 | /lsmodel | 列出全部已保存的模型 |
 | /shmodel | 显示当前模型信息 |
-| /rmmodel | 删除指定模型，自动切换到列表中的第一个模型 |
-| /setsafe | 交互式设置工具调用前是否需要确认 |
+| /rmmodel <name> | 删除指定模型，自动切换到列表中的第一个模型 |
+| /setsafe <y\|n> | 设置工具调用前是否需要确认，接受`y`、`yes`、`n`和`no` |
 | /shsafe | 显示当前安全配置 |
 | /compact | 压缩当前上下文 |
 | /shsess | 显示当前会话名 |
 | /lssess | 列出全部会话，标记当前会话 |
-| /lsess | 加载指定会话并重绘历史 |
-| /rensess | 重命名当前会话 |
+| /lsess <name> | 加载指定会话并重绘历史 |
+| /rensess <newName> | 重命名当前会话 |
 | /newsess | 新建会话 |
 | /undo | 撤销最近一轮对话 |
-| /lagent | 按名切换Agent |
+| /lagent <name> | 按名切换Agent |
 | /lsagent | 列出全部Agent，标记当前Agent |
-| /setrt | 设置运行时 |
-| /attimg | 为下一条消息附加图片文件 |
+| /setrt <openai\|responses> | 设置运行时 |
+| /attimg <path>... | 为下一条消息附加一个或多个图片文件 |
 | /exit、/quit | 退出qmicode |
 | /debugshsess | 调试命令，打印会话消息摘要 |
 
 补充说明如下：
 
-- 命令补全：输入时按下Tab键，系统列出与已输入前缀匹配的全部命令。
+- 命令补全：输入时按下Tab键，系统列出与已输入前缀匹配的全部命令；输入命令名后继续补全时，系统按命令提供 Agent 名、模型名或会话名等候选。
+- 后置参数：带空格的参数需要用单引号或双引号包裹，例如`/rensess 'my session'`。引号未闭合时程序报告错误且不执行命令。
 - 未知命令：以`/`开头但不匹配任何命令的输入，系统显示未知命令提示。
 - 会话保存：系统在每轮对话结束后自动保存会话。
 - /undo：当前对话回退到最后一条用户消息之前，该用户消息及其后的回复不再参与后续对话。
-- /attimg：可以连续多次使用以附加多张图片，发送消息后附件列表清空。
+- /attimg：一次可以附加多个图片路径，也可以连续多次使用以附加多张图片，发送消息后附件列表清空。
 - /setrt：可以设置`openai`和`responses`两个运行时，分别对应`chat/completions` API和`responses` API。 后者支持在工具调用时读取图片。
 
 ## 6. ChatGPT订阅支持
@@ -287,7 +288,7 @@ qmicode oauth chatgpt
 
 ChatGPT模式与默认模式的差异如下：
 
-- 模型管理：模型来自账号的远端列表，不保存在本地。该模式下/setmodel、/lsmodel和/rmmodel不可用，/lmodel用于从远端列表重新选择模型。
+- 模型管理：模型来自账号的远端列表，不保存在本地。该模式下/setmodel、/lsmodel和/rmmodel不可用，/lmodel用于从远端列表重新选择模型，可以直接输入`/lmodel <modelID> [effort]`。
 - 模型信息：/shmodel显示运行时类型、服务端点、当前模型、推理强度和账号邮箱。
 - 输入限制：部分模型只接受文本输入。选中此类模型时程序会给出提示，向其发送附加图片会被API拒绝。
 

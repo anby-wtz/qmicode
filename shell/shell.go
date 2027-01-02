@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	appagent "qmicode-go/app/agent"
 	"qmicode-go/app/appmcp"
@@ -17,7 +16,6 @@ import (
 	"qmicode-go/shell/command"
 	"qmicode-go/shell/term"
 	shellutils "qmicode-go/shell/utils"
-	"slices"
 	"strings"
 
 	"github.com/mattn/go-colorable"
@@ -74,7 +72,8 @@ func aftermsgCallback(s string, err error) {
 var __history *simplehistory.Container = nil
 var __editor *readline.Editor = nil
 
-func GetDefaultEditorAndHistory(promptWriter func(io.Writer) (int, error)) (*readline.Editor, *simplehistory.Container) {
+// GetDefaultEditorAndHistory 创建主编辑器。argCandidates 按命令名提供后置参数补全候选，可为 nil。
+func GetDefaultEditorAndHistory(promptWriter func(io.Writer) (int, error), argCandidates func(cmd string) []string) (*readline.Editor, *simplehistory.Container) {
 	if __editor == nil {
 		__history = simplehistory.New()
 
@@ -91,17 +90,27 @@ func GetDefaultEditorAndHistory(promptWriter func(io.Writer) (int, error)) (*rea
 			Enclosure: `"'`,
 			Postfix:   "",
 			Candidates: func(field []string) (forComp []string, forList []string) {
-				allCandidates := slices.Collect(maps.Values(ORDER))
-
-				var matched []string
+				if len(field) == 0 {
+					return nil, nil
+				}
 				currentInput := field[len(field)-1] // 用户当前正在输入的词
 
-				for _, c := range allCandidates {
+				var candidates []string
+				if len(field) >= 2 {
+					// 第二级补全：按首个命令名提供后置参数候选，无法提供时不补全。
+					if argCandidates != nil {
+						candidates = argCandidates(field[0])
+					}
+				} else {
+					candidates = SlashCommandNames
+				}
+
+				var matched []string
+				for _, c := range candidates {
 					if strings.HasPrefix(c, currentInput) {
 						matched = append(matched, c)
 					}
 				}
-
 				return matched, matched
 			},
 		})
@@ -224,7 +233,7 @@ func Start(mode appstate.Mode) error {
 	if mode == appstate.ModeOpenAI {
 		app.ModelName, err = appmc.LoadDefaultModel(&app.Model, conf)
 		if err != nil {
-			fmt.Printf("%sLoad Default Model Failed: %v. Please Set You Model By `/setmodel`%s\n", Red, err, Reset)
+			fmt.Printf("%sLoad Default Model Failed: %v. Please Set You Model By `/setmodel <name> <BaseURL> <ApiKey> <ModelName>`%s\n", Red, err, Reset)
 		}
 	}
 
@@ -238,6 +247,8 @@ func Start(mode appstate.Mode) error {
 			return fmt.Fprintf(w, "\n%s(Agent: %s%s%s, ChatGPT: %s%s%s, Usage: %s%d%s)%s %s> %s", Cyan, Bold, app.AgentName, Reset+Cyan, Bold, app.ModelName, Reset+Cyan, Bold, app.Sess.Usage, Reset+Cyan, Reset, Bold, Reset)
 		}
 		return fmt.Fprintf(w, "\n%s(Agent: %s%s%s, Model: %s%s%s, Usage: %s%d%s)%s %s> %s", Cyan, Bold, app.AgentName, Reset+Cyan, Bold, app.ModelName, Reset+Cyan, Bold, app.Sess.Usage, Reset+Cyan, Reset, Bold, Reset)
+	}, func(cmd string) []string {
+		return command.ArgCandidates(app, cmd)
 	})
 
 	for !app.ExitRequested {

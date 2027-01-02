@@ -123,7 +123,12 @@ func SetupChatGPT(app *appstate.App) error {
 }
 
 // LoadChatGPTModel 处理 chatgpt 模式下的 /lmodel：重新从远端列表选择模型。
-func LoadChatGPTModel(app *appstate.App) bool {
+// 后置参数为 <modelID> [effort]；提供模型 ID 时直接按该 ID 查找，查不到时报错且不进入交互式选择循环。
+// 未提供 effort 且模型支持推理强度时，只追问推理强度。无参数时保留原有的打印列表并交互式选择的流程。
+func LoadChatGPTModel(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /lmodel <modelID> [effort]", args, 2) {
+		return false
+	}
 	settings, err := chatgpt_runtime.LoadSettings(app.Conf)
 	if err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
@@ -136,16 +141,39 @@ func LoadChatGPTModel(app *appstate.App) bool {
 		return false
 	}
 
-	printChatGPTModels(models)
-
-	model, err := SelectChatGPTModel(models)
-	if err != nil {
-		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
-		return false
+	var model chatgpt_runtime.ModelInfo
+	var effort string
+	if len(args) == 0 {
+		printChatGPTModels(models)
+		model, err = SelectChatGPTModel(models)
+		if err != nil {
+			fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
+			return false
+		}
+		effort = SelectChatGPTEffort(model)
+	} else {
+		var ok bool
+		model, ok = chatgpt_runtime.FindModel(models, args[0])
+		if !ok {
+			fmt.Printf("%sUnknown model: %s%s\n", term.Red, args[0], term.Reset)
+			return false
+		}
+		if !model.Images {
+			fmt.Printf("%sNote: %s accepts text only, attached images will be rejected by the API.%s\n", term.Yellow, model.ID, term.Reset)
+		}
+		if len(args) == 2 {
+			if chatgpt_runtime.NormalizeEffort(model, args[1]) != args[1] {
+				fmt.Printf("%sUnsupported effort: %s%s\n", term.Red, args[1], term.Reset)
+				return false
+			}
+			effort = args[1]
+		} else {
+			effort = SelectChatGPTEffort(model)
+		}
 	}
 
 	settings.Model = model.ID
-	settings.ReasoningEffort = SelectChatGPTEffort(model)
+	settings.ReasoningEffort = effort
 
 	if err := chatgpt_runtime.SaveSettings(app.Conf, settings); err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
@@ -159,7 +187,10 @@ func LoadChatGPTModel(app *appstate.App) bool {
 }
 
 // ShowChatGPTModel 处理 chatgpt 模式下的 /shmodel。
-func ShowChatGPTModel(app *appstate.App) bool {
+func ShowChatGPTModel(app *appstate.App, args []string) bool {
+	if rejectTooManyArgs("Usage: /shmodel", args, 0) {
+		return false
+	}
 	settings, err := chatgpt_runtime.LoadSettings(app.Conf)
 	if err != nil {
 		fmt.Printf("%sError: %s%s\n", term.Red, err.Error(), term.Reset)
