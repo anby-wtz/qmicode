@@ -11,6 +11,7 @@ import (
 	"qmicode-go/shell"
 	"qmicode-go/shell/appstate"
 	"qmicode-go/stat"
+	"time"
 
 	"github.com/otiai10/copy"
 )
@@ -44,7 +45,17 @@ func main() {
 		case "oauth":
 			runOAuth()
 		case "stat":
-			s, err := stat.Stat(config.DefaultConfig)
+			var s stat.QmiCodeStat
+			var err error
+			if len(os.Args) > 2 {
+				from, e := time.Parse("2006-01-02", os.Args[2])
+				if e != nil {
+					fmt.Fprintf(os.Stderr, "Failed to parse time: %s\n", e.Error())
+				}
+				s, err = stat.Stat(config.DefaultConfig, from.Unix())
+			} else {
+				s, err = stat.Stat(config.DefaultConfig, 0)
+			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Failed to make statistics: %s\n", err.Error())
 				os.Exit(1)

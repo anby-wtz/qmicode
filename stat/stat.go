@@ -20,7 +20,7 @@ type QmiCodeStat struct {
 // 统计QmiCode的所有会话的Token用量
 // 遍历会话目录下全部会话的消息树（包括历史分支，而不仅是当前上下文），
 // 累加每条assistant消息的统计信息，并按模型ID分组。
-func Stat(conf config.Config) (QmiCodeStat, error) {
+func Stat(conf config.Config, from int64) (QmiCodeStat, error) {
 	result := QmiCodeStat{
 		modelStats: make(map[string]session.LLMMessageStatistics),
 	}
@@ -42,7 +42,7 @@ func Stat(conf config.Config) (QmiCodeStat, error) {
 		}
 		// 只有assistant消息带有统计信息（Statistics），其余消息直接跳过
 		for _, node := range sess.MessagesTree.Nodes {
-			if node.Message == nil || node.Message.Statistics == nil {
+			if node.Message == nil || node.Message.Statistics == nil || node.Message.Statistics.Time < from {
 				continue
 			}
 			s := *node.Message.Statistics

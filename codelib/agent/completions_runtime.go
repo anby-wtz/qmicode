@@ -10,6 +10,7 @@ import (
 	"qmicode-go/codelib/modelconfig"
 	"qmicode-go/codelib/session"
 	"qmicode-go/codelib/tool"
+	"time"
 
 	"github.com/openai/openai-go"
 	"github.com/openai/openai-go/option"
@@ -112,6 +113,7 @@ func (r *OpenAIRuntime) collectStream(
 		Input:       inputToken,
 		Output:      outputToken,
 		ModelId:     config.Model,
+		Time:        time.Now().Unix(),
 	}, usage, nil
 }
 
@@ -180,6 +182,7 @@ func (r *OpenAIRuntime) Request(ctx context.Context, ag Agent, config modelconfi
 				&session.LLMMessageStatistics{
 					Output:  outputCount,
 					ModelId: config.Model,
+					Time:    time.Now().Unix(),
 				}))
 		}
 		return nil, err

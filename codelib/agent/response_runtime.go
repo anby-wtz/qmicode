@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"qmicode-go/codelib/modelconfig"
 	"qmicode-go/codelib/session"
@@ -213,6 +214,7 @@ func (r *OpenAIResponsesRuntime) Request(ctx context.Context, ag Agent, config m
 				&session.LLMMessageStatistics{
 					Output:  outputCount, // 这里只能确定输出token，无法确定输入token
 					ModelId: config.Model,
+					Time:    time.Now().Unix(),
 				}))
 		}
 		return nil, err
@@ -239,6 +241,7 @@ func (r *OpenAIResponsesRuntime) Request(ctx context.Context, ag Agent, config m
 			Input:       int(inputTokens),
 			Output:      int(outputTokens),
 			ModelId:     config.Model,
+			Time:        time.Now().Unix(),
 		}))
 
 	if len(tcs) > 0 {

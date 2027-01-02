@@ -35,6 +35,8 @@ type LLMMessageStatistics struct {
 	Output      int `json:"output,omitempty"`       // 输出token数
 
 	ModelId string `json:"model_id,omitempty"` // 使用的模型ID
+
+	Time int64 `json:"time,omitempty"` // 消息产生时间戳
 }
 
 // 内容类型
